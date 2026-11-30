@@ -52,7 +52,7 @@ status.
 Downstream outputs live under:
 
 ```text
-outputs/conforformer/downstream/<run_id>/
+outputs/conforformer/downstream/<run_id>_seed<seed>/
   split_assignments.csv
   leakage_check.json
   excluded_rows.csv
@@ -68,7 +68,7 @@ outputs/conforformer/downstream/<run_id>/
 Models live under:
 
 ```text
-models/conforformer_downstream/<run_id>/<split_type>/<pooling>/<feature_set>/<target>/
+models/conforformer_downstream/<run_id>_seed<seed>/<split_type>/<pooling>/<feature_set>/<target>/
 ```
 
 ## Resumability And Provenance
@@ -143,8 +143,17 @@ bash slurm/conforformer/submit_full_pipeline.sh
 ```
 
 Optional controls include `FLUORCAST_RUN_ROOT`, `FLUORCAST_SHARD_SIZE`,
-`FLUORCAST_CPU_ARRAY_LIMIT`, `FLUORCAST_GPU_ARRAY_LIMIT`, and
-`FLUORCAST_SKIP_TRAINING=1`.
+`FLUORCAST_CPU_ARRAY_LIMIT`, `FLUORCAST_GPU_ARRAY_LIMIT`,
+`FLUORCAST_SKIP_TRAINING=1`, and `FLUORCAST_SEED` (training seed, default 0).
+
+Downstream outputs and models are written to `<run_id>_seed<seed>` folders. To
+train more seeds on the same embeddings without redoing conformers or
+embeddings, submit only the training job:
+
+```bash
+export FLUORCAST_RUN_ROOT=outputs/conforformer/full_dataset/<run_id>
+for s in 1 2; do FLUORCAST_SEED=$s sbatch slurm/conforformer/train_downstream.sbatch; done
+```
 
 ## Monitoring And Recovery
 

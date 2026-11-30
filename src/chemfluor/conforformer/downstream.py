@@ -412,7 +412,7 @@ def train_downstream(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "predictions").mkdir(parents=True, exist_ok=True)
     (out_dir / "reports").mkdir(parents=True, exist_ok=True)
-    feature_sets = feature_sets or ["conforformer_solvent", "morgan_solvent"]
+    feature_sets = feature_sets or FEATURE_SETS
     pooling_methods = pooling_methods or POOLING_METHODS
     bundle, excluded, morgan_excluded = build_feature_bundle(
         dataset_csv=dataset_csv,
