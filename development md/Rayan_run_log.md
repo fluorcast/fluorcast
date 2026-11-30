@@ -221,6 +221,61 @@ Downloaded to laptop `outputs/` (tar + scp). Best model per target/split = lowes
 
 ---
 
+## ConforFormer setup decisions (2026-11-30)
+- **Goal:** test whether frozen 3D-transformer (ConforFormer) embeddings beat Morgan fingerprints for
+  absorption / emission / QY / Stokes. Fair comparison = ConforFormer vs the Morgan baseline *inside the same
+  ConforFormer run* (its own 60/20/20 molecule split, seed 0), not vs the paper-comparison numbers.
+- **Where:** laptop (WSL2 Ubuntu, RTX 3060 6 GB, conda env `fluorcast-cf`, repo cloned to `~/fluorcast`)
+  for setup, one-molecule GPU smoke test and 256-dye canary; **Nibi for the full run**
+  (venv `~/scratch/venvs/fluorcast-conforformer`, H100 jobs).
+- **Python 3.11 everywhere.** All `slurm/conforformer/*` scripts `module load python/3.11`; a venv must match
+  the Python the job loads. (Previous student used 3.12 in a separate clone `FluorCast-conforformer`;
+  not reusable and not needed.) Also matches `chemfluor_env`.
+- Pinned versions: Uni-Core `ace6fae1`, ConforFormer submodule `f3095c5`, checkpoint `ConforFormer.pt`
+  from Hugging Face, dictionary `configs/conforformer/OMOL_full_dict.txt`.
+- Slurm account: `export SBATCH_ACCOUNT=def-yzhao` before `submit_full_pipeline.sh` (scripts set none).
+- [x] Laptop setup (Phase 1, 2026-11-30)  - [x] Laptop GPU smoke test (Phase 2, 2026-11-30)  - [x] Laptop canary (Phase 3, 2026-11-30)  - [ ] Nibi setup  - [ ] Nibi full run
+
+### Phase 1 result (laptop, 2026-11-30)
+- Python 3.11.18, PyTorch 2.6.0+cu124 (CUDA available, RTX 3060), Uni-Core 0.0.1 @ `ace6fae`, lmdb 3.0.0.
+- Checkpoint `ConforFormer.pt` 546 MB, sha256 `161c09f4e1784665c9230922bc9cc95ee90a8a8002f34f0f5d2198cbcc848f4a`.
+- `--inspect-only`: `compatible: true` (unimol_contrast, 15 layers, 512-dim, 64 heads, vocab 79 = 78 + runtime `[MASK]`).
+- `--env-report`: `upstream_import_succeeded: true` (HMDB + OMol shims applied, as designed).
+- Setup fixes found (apply on Nibi too):
+  - Uni-Core at `ace6fae` has no `--disable-cuda-ext` flag (CUDA ext is off by default) →
+    `python -m pip install --no-build-isolation --no-deps .` inside `~/src/Uni-Core`.
+  - Missing dependency `torchmetrics` (imported by `unimol/losses/contrast.py`) → `pip install torchmetrics`.
+  - A direct `import unimol...` fails on `HugeMDB_dataset`; expected — FluorCast's adapter registers the shim.
+
+### Phase 2 result (laptop GPU smoke test, 2026-11-30)
+- Conformers built with `scripts/build_conformer_cache.py` (the encoder smoke script only reads the cache).
+- Ethanol `CCO` and coumarin `O=c1ccc2ccccc2o1`, 1 conformer each, `--device cuda --repeat-check`:
+  status ok, embedding shape [1, 512], finite values, deterministic repeat = true for both.
+- (`canonical_smiles: null` in the report is a reporting quirk for batched input, not an error.)
+
+### Phase 3 result (laptop canary, 256 dyes, 2026-11-30)
+Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
+
+| Step | Time | Result |
+|---|---|---|
+| Inventory | 1.5 s | 256 molecules, 2 shards of 128 |
+| Conformers (16 per dye, RDKit) | 6 min 59 s | single core (user ≈ real) → ~1.6 s/dye |
+| Embeddings (RTX 3060, batch 64) | 30 s | both shards embedded |
+| Finalize | seconds | 256 successes, 0 failures |
+| Downstream training (8 jobs) | 38 s | metrics.csv (20 rows), predictions, reports |
+
+- Leakage check: 0 leaked groups (molecule split). Rows: 258 train / 87 model-selection / 86 final test.
+- MAEs from the canary are not meaningful (~50–60 test rows per target); it only proves the pipeline runs.
+- Full dataset: 66,820 rows, **33,965 unique chromophores** → 266 shards of 128.
+  Rough compute: conformers ≈ 15 CPU-hours total (≈3.5 min per shard), embeddings ≈ 15 s per shard on a 3060.
+- Findings to decide before the full run:
+  - Default downstream feature sets are only `conforformer_solvent` and `morgan_solvent`; the combined
+    `conforformer_morgan_solvent` exists in code (`FEATURE_SETS`) but is not run and the CLI has no option for it.
+    `scripts/predict_conforformer_case.py` defaults to the combined set.
+  - Downstream models are Ridge (α 0.1/1/10), ExtraTrees (200 trees) and HistGB — **no RF**, which is the best
+    baseline model elsewhere.
+  - Conformer job requests 8 CPUs per shard but the step ran on one core.
+
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
 - [x] Commit this log to the org repo. (PR #4)
