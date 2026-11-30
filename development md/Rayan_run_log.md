@@ -175,12 +175,106 @@ Job IDs also saved on Nibi in `outputs/regeneration_job_ids.txt`.
 - Note: the Stokes job rewrites tracked file `data/processed/fluodb_lite/combined_deduplicated_with_stokes.csv`;
   check `git status` on Nibi afterwards — should be unchanged.
 
-### Results (fill in when done)
-- [ ] Compare with values in `MAE_Accuracy_Bar_Graphs.py`; reproduced?
+### Outcome of first submission
+- All 6 hybrid jobs **COMPLETED** (12–18 min each, nodes c690/c192).
+- Paper comparison 28789514 and Stokes 28789516 **FAILED** with `Bus error (core dumped)`
+  after 24 and 19 min. Both were on the **same node, c354**; the hybrids (same code and environment) ran fine elsewhere.
+  Diagnosis: faulty node, not the code.
+- QY binary 28789515 was stuck at `DependencyNeverSatisfied` → cancelled.
+
+### Resubmission (2026-11-26, `--exclude=c354`)
+| Job | ID | Node | Status |
+|---|---|---|---|
+| Paper comparison | 28800822 | c139 | COMPLETED (10:43:52) |
+| Stokes paper comparison | 28800829 | c143 | COMPLETED (3:53:40) |
+| QY binary from regression | 28800823 | c60 | COMPLETED (0:00:14 — scoring only, check output exists) |
+
+Lesson: if a job dies with a Bus error/segfault early and other jobs with the same code are fine,
+check `NodeList` in `sacct` and resubmit with `--exclude=<node>`.
+
+### Results (2026-11-27) — compared with hard-coded values in `MAE_Accuracy_Bar_Graphs.py`
+Downloaded to laptop `outputs/` (tar + scp). Best model per target/split = lowest mean MAE over seeds 0,1,2; std = sample std.
+
+- **fig1/fig2 (paper comparison, 9 cases): reproduced exactly** — same best model, MAE, std, RMSE, R² to the
+  printed precision (e.g. emission molecule RF 24.85 ± 0.66, R² 0.8250).
+- **fig1 Stokes (3 cases): reproduced exactly** (random ET 11.05, molecule RF 17.85, scaffold RF 23.00).
+- **fig4 QY classification: reproduced exactly** (accuracy 0.8770 / 0.8015 / 0.7316).
+- **fig3 hybrid:** best base model MAE reproduced exactly; hybrid-ensemble MAE differs slightly:
+
+| Case | Hybrid MAE (paper) | Hybrid MAE (mine) | Improvement paper → mine |
+|---|---|---|---|
+| Absorption / molecule | 22.1534 | 22.1047 | 0.457 → 0.506 |
+| Emission / molecule | 26.6456 | 26.6596 | 0.408 → 0.394 |
+| QY / molecule | 0.1574 | 0.1584 | 0.0076 → 0.0066 |
+| Absorption / scaffold | 35.7370 | 35.7341 | −4.447 → −4.444 |
+| Emission / scaffold | 34.5058 | 34.4126 | 1.845 → 1.938 |
+| QY / scaffold | 0.1965 | 0.1971 | 0.0051 → 0.0044 |
+
+  Differences are ≤0.1 nm / ≤0.001 QY; conclusions unchanged (hybrid helps slightly except absorption/scaffold,
+  where it is ~4.4 nm worse). Likely cause: run-to-run nondeterminism in the hybrid's MLP/meta-learner
+  (multi-threaded training), not a code or data change.
+- [ ] `git status` on Nibi after the Stokes job: still to confirm clean.
+
+- [x] Compare with values in `MAE_Accuracy_Bar_Graphs.py`; reproduced? **Yes** (hybrid within ~0.1 nm).
 - [ ] Redraw figures from own runs.
 - [ ] Add property × split heatmap (random/molecule/scaffold, ties from 3 seeds) and absorption-by-region.
 
 ---
+
+## ConforFormer setup decisions (2026-11-30)
+- **Goal:** test whether frozen 3D-transformer (ConforFormer) embeddings beat Morgan fingerprints for
+  absorption / emission / QY / Stokes. Fair comparison = ConforFormer vs the Morgan baseline *inside the same
+  ConforFormer run* (its own 60/20/20 molecule split, seed 0), not vs the paper-comparison numbers.
+- **Where:** laptop (WSL2 Ubuntu, RTX 3060 6 GB, conda env `fluorcast-cf`, repo cloned to `~/fluorcast`)
+  for setup, one-molecule GPU smoke test and 256-dye canary; **Nibi for the full run**
+  (venv `~/scratch/venvs/fluorcast-conforformer`, H100 jobs).
+- **Python 3.11 everywhere.** All `slurm/conforformer/*` scripts `module load python/3.11`; a venv must match
+  the Python the job loads. (Previous student used 3.12 in a separate clone `FluorCast-conforformer`;
+  not reusable and not needed.) Also matches `chemfluor_env`.
+- Pinned versions: Uni-Core `ace6fae1`, ConforFormer submodule `f3095c5`, checkpoint `ConforFormer.pt`
+  from Hugging Face, dictionary `configs/conforformer/OMOL_full_dict.txt`.
+- Slurm account: `export SBATCH_ACCOUNT=def-yzhao` before `submit_full_pipeline.sh` (scripts set none).
+- [x] Laptop setup (Phase 1, 2026-11-30)  - [x] Laptop GPU smoke test (Phase 2, 2026-11-30)  - [x] Laptop canary (Phase 3, 2026-11-30)  - [ ] Nibi setup  - [ ] Nibi full run
+
+### Phase 1 result (laptop, 2026-11-30)
+- Python 3.11.18, PyTorch 2.6.0+cu124 (CUDA available, RTX 3060), Uni-Core 0.0.1 @ `ace6fae`, lmdb 3.0.0.
+- Checkpoint `ConforFormer.pt` 546 MB, sha256 `161c09f4e1784665c9230922bc9cc95ee90a8a8002f34f0f5d2198cbcc848f4a`.
+- `--inspect-only`: `compatible: true` (unimol_contrast, 15 layers, 512-dim, 64 heads, vocab 79 = 78 + runtime `[MASK]`).
+- `--env-report`: `upstream_import_succeeded: true` (HMDB + OMol shims applied, as designed).
+- Setup fixes found (apply on Nibi too):
+  - Uni-Core at `ace6fae` has no `--disable-cuda-ext` flag (CUDA ext is off by default) →
+    `python -m pip install --no-build-isolation --no-deps .` inside `~/src/Uni-Core`.
+  - Missing dependency `torchmetrics` (imported by `unimol/losses/contrast.py`) → `pip install torchmetrics`.
+  - A direct `import unimol...` fails on `HugeMDB_dataset`; expected — FluorCast's adapter registers the shim.
+
+### Phase 2 result (laptop GPU smoke test, 2026-11-30)
+- Conformers built with `scripts/build_conformer_cache.py` (the encoder smoke script only reads the cache).
+- Ethanol `CCO` and coumarin `O=c1ccc2ccccc2o1`, 1 conformer each, `--device cuda --repeat-check`:
+  status ok, embedding shape [1, 512], finite values, deterministic repeat = true for both.
+- (`canonical_smiles: null` in the report is a reporting quirk for batched input, not an error.)
+
+### Phase 3 result (laptop canary, 256 dyes, 2026-11-30)
+Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
+
+| Step | Time | Result |
+|---|---|---|
+| Inventory | 1.5 s | 256 molecules, 2 shards of 128 |
+| Conformers (16 per dye, RDKit) | 6 min 59 s | single core (user ≈ real) → ~1.6 s/dye |
+| Embeddings (RTX 3060, batch 64) | 30 s | both shards embedded |
+| Finalize | seconds | 256 successes, 0 failures |
+| Downstream training (8 jobs) | 38 s | metrics.csv (20 rows), predictions, reports |
+
+- Leakage check: 0 leaked groups (molecule split). Rows: 258 train / 87 model-selection / 86 final test.
+- MAEs from the canary are not meaningful (~50–60 test rows per target); it only proves the pipeline runs.
+- Full dataset: 66,820 rows, **33,965 unique chromophores** → 266 shards of 128.
+  Rough compute: conformers ≈ 15 CPU-hours total (≈3.5 min per shard), embeddings ≈ 15 s per shard on a 3060.
+- Findings to decide before the full run:
+  - Default downstream feature sets are only `conforformer_solvent` and `morgan_solvent`; the combined
+    `conforformer_morgan_solvent` exists in code (`FEATURE_SETS`) but is not run and the CLI has no option for it.
+    `scripts/predict_conforformer_case.py` defaults to the combined set.
+  - Downstream models are Ridge (α 0.1/1/10), ExtraTrees (200 trees) and HistGB — **no RF**, which is the best
+    baseline model elsewhere.
+  - Conformer job requests 8 CPUs per shard but the step ran on one core.
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
