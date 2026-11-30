@@ -12,7 +12,7 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor
+from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, median_absolute_error, r2_score
@@ -312,6 +312,8 @@ def make_candidates(seed: int, n_jobs: int) -> dict[str, Any]:
         "ridge_alpha_0.1": Pipeline([("scaler", StandardScaler()), ("model", Ridge(alpha=0.1))]),
         "ridge_alpha_1": Pipeline([("scaler", StandardScaler()), ("model", Ridge(alpha=1.0))]),
         "ridge_alpha_10": Pipeline([("scaler", StandardScaler()), ("model", Ridge(alpha=10.0))]),
+        # Same settings as the baseline RF in scripts/train_combined_predictors.py.
+        "rf": RandomForestRegressor(n_estimators=500, min_samples_leaf=2, random_state=seed, n_jobs=n_jobs),
         "extratrees": ExtraTreesRegressor(n_estimators=200, min_samples_leaf=2, random_state=seed, n_jobs=n_jobs),
         "histgb": HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, random_state=seed),
         "mlp": Pipeline(
@@ -410,7 +412,7 @@ def train_downstream(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "predictions").mkdir(parents=True, exist_ok=True)
     (out_dir / "reports").mkdir(parents=True, exist_ok=True)
-    feature_sets = feature_sets or ["conforformer_solvent", "morgan_solvent"]
+    feature_sets = feature_sets or FEATURE_SETS
     pooling_methods = pooling_methods or POOLING_METHODS
     bundle, excluded, morgan_excluded = build_feature_bundle(
         dataset_csv=dataset_csv,
