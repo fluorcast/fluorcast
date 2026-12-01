@@ -1,6 +1,6 @@
 """Heatmaps showing which model is best in which case.
 
-Two modes share one heatmap style (rows = cases, columns = models, the best
+Three modes share one heatmap style (rows = cases, columns = models, the best
 model in each row marked with a star and an outline):
 
 region
@@ -20,6 +20,15 @@ case-study
 
     python scripts/plot_model_comparison_heatmaps.py case-study \
         --input outputs/case_studies/baseline/measured_vs_predicted.csv
+
+split
+    Test MAE for every property x split (random / molecule / scaffold) from the
+    paper-comparison runs (3 seeds). Cell text is mean ± SD over seeds; colour is
+    % worse than the best model in that row. "≈" marks models tied with the best:
+    the best model did not have lower MAE on every seed (paired by seed).
+
+    python scripts/plot_model_comparison_heatmaps.py split \
+        --out outputs/plots/heatmaps/split_model_heatmap.png
 """
 
 from __future__ import annotations
@@ -74,8 +83,14 @@ def draw_heatmap(
     best_cols: list[int | None],
     vmax: float,
     summary_rows: int = 0,
+    tie_cells: set[tuple[int, int]] | None = None,
 ) -> None:
-    """Draw a heatmap; the last ``summary_rows`` rows are set apart below a gap."""
+    """Draw a heatmap; the last ``summary_rows`` rows are set apart below a gap.
+
+    ``tie_cells`` (row, col) are marked with "≈" and a dashed outline: statistically
+    tied with the best model in that row.
+    """
+    tie_cells = tie_cells or set()
     n_rows, n_cols = color_values.shape
     gap = 0.35 if summary_rows else 0.0
     ax.set_facecolor(SURFACE)
@@ -91,6 +106,10 @@ def draw_heatmap(
             if is_best:
                 label = f"★ {label}"
                 ax.add_patch(Rectangle((c + 0.04, y + 0.04), 0.92, 0.92, fill=False, edgecolor=BEST_OUTLINE, linewidth=2))
+            elif (r, c) in tie_cells:
+                label = f"≈ {label}"
+                ax.add_patch(Rectangle((c + 0.04, y + 0.04), 0.92, 0.92, fill=False, edgecolor=BEST_OUTLINE,
+                                       linewidth=1.5, linestyle=(0, (3, 2))))
             ax.text(c + 0.5, y + 0.5, label, ha="center", va="center", fontsize=10,
                     fontweight="bold" if is_best else "normal",
                     color=TEXT_SECONDARY if np.isnan(v) else text_color_for(frac))
@@ -141,6 +160,56 @@ def run_region(args: argparse.Namespace) -> Path:
                  x=0.01, ha="left", fontsize=12.5, color=TEXT_PRIMARY)
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     out = args.out or args.input.with_name("region_error_heatmap.png")
+    fig.savefig(out, dpi=200, facecolor=SURFACE)
+    return out
+
+
+SPLIT_TARGETS = [  # (target, label, cell format for "mean±sd")
+    ("absorption_nm", "Absorption", "{:.1f}±{:.1f}"),
+    ("emission_nm", "Emission", "{:.1f}±{:.1f}"),
+    ("stokes_shift_nm", "Stokes shift", "{:.1f}±{:.1f}"),
+    ("quantum_yield", "Quantum yield", "{:.3f}±{:.3f}"),
+]
+SPLIT_ORDER = ["random", "molecule", "scaffold"]
+
+
+def run_split(args: argparse.Namespace) -> Path:
+    df = pd.concat([pd.read_csv(p) for p in args.inputs if p.exists()], ignore_index=True)
+    models = ordered_models(df["model"].unique().tolist())
+    rows, labels, cell_text, best_cols, ties = [], [], [], [], set()
+    for target, target_label, fmt in SPLIT_TARGETS:
+        for split in SPLIT_ORDER:
+            sub = df[(df["target"] == target) & (df["split"] == split)]
+            if sub.empty:
+                continue
+            per_seed = sub.pivot(index="seed", columns="model", values="mae").reindex(columns=models)
+            mean, sd = per_seed.mean(), per_seed.std()
+            best = int(np.nanargmin(mean.to_numpy()))
+            r = len(rows)
+            # Paired by seed (same split for every model): tied unless the best model wins on every seed.
+            for c, m in enumerate(models):
+                if c != best and not (per_seed[models[best]] < per_seed[m]).all():
+                    ties.add((r, c))
+            rows.append((mean - mean.iloc[best]) / mean.iloc[best] * 100)
+            labels.append(f"{target_label} · {split}")
+            cell_text.append([fmt.format(mu, s) for mu, s in zip(mean, sd)])
+            best_cols.append(best)
+
+    pct_worse = np.vstack([row.to_numpy() for row in rows])
+    vmax = args.vmax
+    fig, ax = plt.subplots(figsize=(2.6 + 1.7 * len(models) + 1.0, 0.55 * len(rows) + 2.6), facecolor=SURFACE)
+    draw_heatmap(ax, pct_worse, cell_text, labels, [MODEL_LABELS.get(m, m) for m in models],
+                 best_cols, vmax, tie_cells=ties)
+    add_colorbar(fig, ax, vmax, f"% worse than the best model in that row (capped at {vmax:.0f}%)", "%.0f%%")
+    n_seeds = df["seed"].nunique()
+    fig.suptitle("Test MAE by property and split — ★ best model, ≈ statistically tied with it",
+                 x=0.01, ha="left", fontsize=12.5, color=TEXT_PRIMARY)
+    fig.text(0.01, 0.005,
+             f"Mean ± SD over {n_seeds} seeds (nm; quantum yield unitless). "
+             f"≈ = the best model did not have lower MAE on all {n_seeds} seeds (same split per seed).",
+             fontsize=9, color=TEXT_SECONDARY)
+    fig.tight_layout(rect=(0, 0.03, 1, 0.95))
+    out = args.out or args.inputs[0].with_name("split_model_heatmap.png")
     fig.savefig(out, dpi=200, facecolor=SURFACE)
     return out
 
@@ -203,12 +272,19 @@ def parse_args() -> argparse.Namespace:
     case = sub.add_parser("case-study", help="Per-dye error for every model.")
     case.add_argument("--input", type=Path, default=Path("outputs/case_studies/baseline/measured_vs_predicted.csv"))
     case.add_argument("--out", type=Path, default=None)
+    split = sub.add_parser("split", help="Test MAE per property and split, with ties from the seeds.")
+    split.add_argument("--inputs", type=Path, nargs="+", default=[
+        Path("outputs/paper_comparison/metrics_by_split_model_target.csv"),
+        Path("outputs/paper_comparison_stokes/metrics_by_split_model_target.csv"),
+    ], help="metrics_by_split_model_target.csv files (missing files are skipped).")
+    split.add_argument("--vmax", type=float, default=100.0, help="Cap for the '%% worse than best' colour scale.")
+    split.add_argument("--out", type=Path, default=None)
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    out = run_region(args) if args.mode == "region" else run_case_study(args)
+    out = {"region": run_region, "case-study": run_case_study, "split": run_split}[args.mode](args)
     print(f"Saved {out}")
     return 0
 
