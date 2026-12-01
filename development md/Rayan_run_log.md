@@ -234,7 +234,7 @@ Downloaded to laptop `outputs/` (tar + scp). Best model per target/split = lowes
 - Pinned versions: Uni-Core `ace6fae1`, ConforFormer submodule `f3095c5`, checkpoint `ConforFormer.pt`
   from Hugging Face, dictionary `configs/conforformer/OMOL_full_dict.txt`.
 - Slurm account: `export SBATCH_ACCOUNT=def-yzhao` before `submit_full_pipeline.sh` (scripts set none).
-- [x] Laptop setup (Phase 1, 2026-11-30)  - [x] Laptop GPU smoke test (Phase 2, 2026-11-30)  - [x] Laptop canary (Phase 3, 2026-11-30)  - [ ] Nibi setup  - [ ] Nibi full run
+- [x] Laptop setup (Phase 1, 2026-11-30)  - [x] Laptop GPU smoke test (Phase 2, 2026-11-30)  - [x] Laptop canary (Phase 3, 2026-11-30)  - [x] Nibi setup (2026-11-30)  - [ ] Nibi full run (submitted 2026-11-30)
 
 ### Phase 1 result (laptop, 2026-11-30)
 - Python 3.11.18, PyTorch 2.6.0+cu124 (CUDA available, RTX 3060), Uni-Core 0.0.1 @ `ace6fae`, lmdb 3.0.0.
@@ -275,6 +275,42 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
   - Downstream models are Ridge (α 0.1/1/10), ExtraTrees (200 trees) and HistGB — **no RF**, which is the best
     baseline model elsewhere.
   - Conformer job requests 8 CPUs per shard but the step ran on one core.
+- Decisions (2026-11-30, PR #7): add RF (500 trees, same as baseline), train all three feature sets, 3 seeds via
+  `FLUORCAST_SEED` (`<run_id>_seed<N>` folders), training limit 48 h. Laptop re-check: training 2 min 24 s,
+  `rf` among 7 candidates, all three feature sets present; RF selected in 10 of 28 combinations.
+
+### Model-comparison figures (2026-11-30, PR #8)
+- `plot_model_comparison_heatmaps.py split`: all 5 models × 4 properties × 3 splits, mean ± SD over 3 seeds,
+  ties = best model did not win on every seed. RF best in 8/12, ExtraTrees 4/12; ties: absorption/scaffold and
+  emission/scaffold (RF ≈ HistGB), QY/molecule (ExtraTrees ≈ RF). GBDT worst everywhere.
+- `scripts/summarize_conforformer_results.py`: Morgan vs ConforFormer vs combined per target (pooling chosen by
+  validation MAE), plus validation MAE of every model × feature set. Tested on the canary.
+
+### Phase 4: Nibi setup and full run (2026-11-30)
+- Venv `~/scratch/venvs/fluorcast-conforformer` (Python 3.11.5, `--system-site-packages`), PyTorch 2.14.1 with
+  CUDA 13.2 (Alliance wheel; laptop has 2.6.0 — the full run is entirely on Nibi so results are consistent).
+- Checkpoint sha256 identical to laptop (`161c09f4…848f4a`); backup in `~/projects/def-yzhao/rayan/conforformer/`.
+  `upstream_import_succeeded: true`, `compatible: true`.
+- Nibi notes: `scratch` was very slow that day — `python -m venv` hung; **use `virtualenv --no-download`**
+  (took 4 min instead of seconds); `pip install -r requirements.txt` took ~45 min (plotly has thousands of files).
+  ssh with `-o ServerAliveInterval=60` to avoid dropped connections.
+- H100 smoke test (`salloc --gpus=h100:1`, node g7): ethanol and coumarin, status ok, finite, deterministic.
+- **Full run submitted** with `submit_full_pipeline.sh`, `SBATCH_ACCOUNT=def-yzhao`, `FLUORCAST_SEED=0`:
+  run ID `full_20261201T020605Z`, 266 shards.
+
+| Job | ID | Stage |
+|---|---|---|
+| Conformers (array 0–265, 16 at a time) | 29160264 | first shards written, no errors |
+| Embeddings (H100, 4 at a time) | 29160281 | waits for conformers |
+| Finalize | 29160282 | waits |
+| Downstream training, seed 0 (48 h) | 29160283 | waits |
+
+- Case-study prediction test (laptop, canary models): `predict_conforformer_case.py` on the 5 case-study dyes →
+  all `status ok`. Its default feature set is the combined one, so this only works after PR #7. Values are
+  meaningless (256-dye model). On Nibi after the run:
+  `--model-root models/conforformer_downstream/full_20261201T020605Z_seed0`.
+- [ ] Full run finished  - [ ] Seeds 1 and 2 (training only)  - [ ] Download + `summarize_conforformer_results.py`
+  - [ ] Case-study dyes with ConforFormer
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
@@ -282,5 +318,5 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
 - [x] Predict case-study dyes with baseline models.
 - [ ] Meet Prof. Zhao: show baseline + case-study figure; agree on chemistry priorities.
 - [ ] Phase 2: set up ConforFormer (3D transformer) on Nibi; canary run, then full dataset; compare with RF
-  on the same molecule split and on the case-study dyes.
+  on the same molecule split and on the case-study dyes. (Setup + canary done; full run submitted 2026-11-30.)
 - [ ] Phase 3: UniProp fine-tuning (or SMILES transformer), depending on Phase 2 and prof's priorities.
