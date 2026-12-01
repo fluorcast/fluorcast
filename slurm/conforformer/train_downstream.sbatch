@@ -26,9 +26,12 @@ PYTHON="${FLUORCAST_PYTHON:-$HOME/scratch/venvs/fluorcast-conforformer/bin/pytho
 : "${FLUORCAST_RUN_ROOT:?FLUORCAST_RUN_ROOT is required}"
 RUN_ID="$(basename "$FLUORCAST_RUN_ROOT")"
 SEED="${FLUORCAST_SEED:-0}"
-# One output folder per seed so seeds 0/1/2 never overwrite each other.
-DOWNSTREAM_ROOT="${FLUORCAST_DOWNSTREAM_ROOT:-outputs/conforformer/downstream/${RUN_ID}_seed${SEED}}"
-MODEL_ROOT="${FLUORCAST_MODEL_ROOT:-models/conforformer_downstream/${RUN_ID}_seed${SEED}}"
+SPLIT_TYPE="${FLUORCAST_SPLIT_TYPE:-molecule}"
+# One output folder per split and seed so runs never overwrite each other.
+# The molecule split keeps the original <run_id>_seed<N> name; other splits add the split name.
+if [[ "$SPLIT_TYPE" == "molecule" ]]; then TAG="${RUN_ID}_seed${SEED}"; else TAG="${RUN_ID}_${SPLIT_TYPE}_seed${SEED}"; fi
+DOWNSTREAM_ROOT="${FLUORCAST_DOWNSTREAM_ROOT:-outputs/conforformer/downstream/${TAG}}"
+MODEL_ROOT="${FLUORCAST_MODEL_ROOT:-models/conforformer_downstream/${TAG}}"
 DATASET="${FLUORCAST_DATASET:-data/processed/fluodb_lite/combined_deduplicated.csv}"
 SOLVENT_DESCRIPTORS="${FLUORCAST_SOLVENT_DESCRIPTORS:-data/solvent_descriptors_expanded_deep4chem.csv}"
 
@@ -38,7 +41,7 @@ SOLVENT_DESCRIPTORS="${FLUORCAST_SOLVENT_DESCRIPTORS:-data/solvent_descriptors_e
   --solvent-descriptors "$SOLVENT_DESCRIPTORS" \
   --out-dir "$DOWNSTREAM_ROOT" \
   --model-out-dir "$MODEL_ROOT" \
-  --split-type molecule \
+  --split-type "$SPLIT_TYPE" \
   --seed "$SEED" \
   --n-jobs "${SLURM_CPUS_PER_TASK}"
 
