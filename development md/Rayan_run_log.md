@@ -371,6 +371,25 @@ Test MAE, mean ± SD over seeds 0–2 (% vs Morgan; model picked by validation M
 - Conclusion (molecule split): seed 0 was representative. Frozen ConforFormer embeddings are consistently worse than
   Morgan fingerprints, and adding them to Morgan makes tree models worse, not better.
 
+### Error breakdown (molecule split, 3 seeds, 2026-12-02, PR #11)
+`scripts/analyze_feature_set_errors.py` (WSL `fluorcast-cf`, ~3.5 min) → `outputs/conforformer/errors_molecule_3seeds/`.
+Same paired bootstrap vs Morgan, inside groups of test dyes.
+- Dye class (FluoDB tag), size, flexibility, solvent: ConforFormer alone is worse than Morgan in essentially every
+  group; its deficit grows with size and flexibility (absorption +3 nm for ≤20 heavy atoms, +12 nm for >70; +5 nm
+  for 0–2 rotatable bonds, +12 nm for >10) — the frozen 3D embedding handles large, floppy dyes worst.
+- **Exception: dyes unlike the training set.** Similarity to the nearest training dye (Tanimoto, Morgan r=2) < 0.4
+  (~85 dyes / ~200 rows per seed): ConforFormer beats Morgan on all 3 seeds — absorption −6.4 nm [−11.0, −1.9]
+  (MAE 60 vs 66), emission −20.6 nm [−25.0, −16.3] (MAE ~50 vs ~70). Crossover near similarity 0.5; above it Morgan's
+  lead grows with similarity (emission 0.9–1.0: Morgan 14.5 vs ConforFormer 22.4 nm).
+- Reading: fingerprints win by recognising near-copies of training dyes (most of a random molecule split);
+  the 3D transformer generalises better to genuinely new chemistry, though both errors are large there. The scaffold
+  split (more novel test dyes) and fine-tuned Uni-Mol should be judged with this curve
+  (`mae_by_similarity.png`; `--extra-runs` adds Uni-Mol).
+- Caveat: ~250 group comparisons, so isolated small wins (e.g. Coumarin/Carbazole Stokes for the combined set) may be
+  chance; the low-similarity result is large and holds on every seed.
+- Test suite (WSL on the Windows checkout): 614 pass; 5 UniProp-only failures (no local `third_party/nablacolors`
+  clone; CRLF in a bash script's JSON) — unrelated to current work, left as is.
+
 ### Uni-Mol fine-tuning (2026-12-02, PR #10)
 - Why: frozen ConforFormer lost to Morgan; the real test of transformer training is fine-tuning. UniProp audit (D1):
   no real UniProp model ever ran (dummy training, environment never working on Nibi) → set aside for now.
