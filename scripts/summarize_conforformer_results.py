@@ -28,6 +28,10 @@ Example (seed folders from the Nibi run):
                outputs/conforformer/downstream/full_<id>_seed1 \
                outputs/conforformer/downstream/full_<id>_seed2 \
         --out-dir outputs/plots/conforformer
+
+Other models trained on the same split (e.g. fine-tuned Uni-Mol from
+``scripts/train_unimol_finetune.py``) are added as extra columns with
+``--extra-runs <folder per seed, same order as --runs>``.
 """
 
 from __future__ import annotations
@@ -60,35 +64,50 @@ TARGETS = [  # (target, label, mean±sd format)
     ("stokes_shift_nm", "Stokes shift (nm)", "{:.1f}±{:.1f}"),
     ("quantum_yield", "Quantum yield", "{:.3f}±{:.3f}"),
 ]
-FEATURE_SETS = ["morgan_solvent", "conforformer_solvent", "conforformer_morgan_solvent"]
+FEATURE_SETS = ["morgan_solvent", "conforformer_solvent", "conforformer_morgan_solvent", "unimol_finetuned_solvent"]
 FEATURE_LABELS = {
     "morgan_solvent": "Morgan",
     "conforformer_solvent": "ConforFormer",
     "conforformer_morgan_solvent": "ConforFormer + Morgan",
+    "unimol_finetuned_solvent": "Uni-Mol fine-tuned",
+}
+FEATURE_COLORS = {  # categorical slots 1-3, fixed per feature set
+    "conforformer_solvent": "#257de0",
+    "conforformer_morgan_solvent": "#f47230",
+    "unimol_finetuned_solvent": "#00b894",
 }
 POOLING_LABELS = {"mean": "mean", "lowest_energy": "lowest-E", "boltzmann_298k": "Boltzmann", "not_applicable": "—"}
-LABELS = {**MODEL_LABELS, "ridge_alpha_0.1": "Ridge α0.1", "ridge_alpha_1": "Ridge α1", "ridge_alpha_10": "Ridge α10"}
+LABELS = {**MODEL_LABELS, "ridge_alpha_0.1": "Ridge α0.1", "ridge_alpha_1": "Ridge α1", "ridge_alpha_10": "Ridge α10",
+          "unimol_molecule": "Uni-Mol", "unimol_oled": "Uni-Mol (OLED)"}
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", type=Path, nargs="+", required=True, help="Downstream output folders, one per seed.")
+    parser.add_argument("--extra-runs", type=Path, nargs="*", default=[],
+                        help="Optional extra model folders on the same split (e.g. scripts/train_unimol_finetune.py "
+                             "outputs), one per seed in the same order as --runs; merged into each seed.")
     parser.add_argument("--out-dir", type=Path, default=Path("outputs/plots/conforformer"))
     parser.add_argument("--vmax", type=float, default=50.0, help="Cap for the '%% worse than best' colour scale.")
     parser.add_argument("--bootstrap", type=int, default=2000, help="Bootstrap draws for the paired test (0 = skip).")
     return parser.parse_args()
 
 
-def load(runs: list[Path]) -> tuple[pd.DataFrame, pd.DataFrame]:
+def load(runs: list[Path], extra_runs: list[Path] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    extra_runs = extra_runs or []
+    if extra_runs and len(extra_runs) != len(runs):
+        raise SystemExit(f"--extra-runs needs one folder per seed ({len(runs)}), got {len(extra_runs)}")
     metrics, selection = [], []
     for seed_index, run in enumerate(runs):
-        m = pd.read_csv(run / "metrics.csv")
-        m = m[(m["split"] == "final_test") & (m["model"] != "absorption_emission_derived")]
-        # Prediction files are found by name inside the run folder, so downloaded copies work too.
-        m["prediction_file"] = [run / "predictions" / f"{t}__{p}__{f}.csv"
-                                for t, p, f in zip(m["target"], m["pooling_method"], m["feature_set"])]
-        metrics.append(m.assign(run=seed_index))
-        selection.append(pd.read_csv(run / "selection_results.csv").assign(run=seed_index))
+        folders = [run] + ([extra_runs[seed_index]] if extra_runs else [])
+        for folder in folders:
+            m = pd.read_csv(folder / "metrics.csv")
+            m = m[(m["split"] == "final_test") & (m["model"] != "absorption_emission_derived")]
+            # Prediction files are found by name inside the run folder, so downloaded copies work too.
+            m["prediction_file"] = [folder / "predictions" / f"{t}__{p}__{f}.csv"
+                                    for t, p, f in zip(m["target"], m["pooling_method"], m["feature_set"])]
+            metrics.append(m.assign(run=seed_index))
+            selection.append(pd.read_csv(folder / "selection_results.csv").assign(run=seed_index))
     return pd.concat(metrics, ignore_index=True), pd.concat(selection, ignore_index=True)
 
 
@@ -157,7 +176,7 @@ def plot_bootstrap(table: pd.DataFrame, out: Path) -> None:
     """Dot + 95% CI per target and feature set (all seeds if available); 0 = same as Morgan."""
     show = table[table["seed"] == "all"] if (table["seed"] == "all").any() else table
     targets = [t for t in TARGETS if t[0] in set(show["target"])]
-    colors = {"conforformer_solvent": "#257de0", "conforformer_morgan_solvent": "#f47230"}
+    colors = FEATURE_COLORS
     fig, axes = plt.subplots(1, len(targets), figsize=(3.3 * len(targets) + 0.6, 3.0), facecolor=SURFACE, squeeze=False)
     for ax, (target, label, fmt) in zip(axes[0], targets):
         sub = show[show["target"] == target].reset_index(drop=True)
@@ -186,24 +205,30 @@ def plot_bootstrap(table: pd.DataFrame, out: Path) -> None:
     plt.close(fig)
 
 
+def present_feature_sets(per_run: pd.DataFrame) -> list[str]:
+    found = set(per_run["feature_set"])
+    return [fs for fs in FEATURE_SETS if fs in found]
+
+
 def summarize(per_run: pd.DataFrame) -> tuple[pd.DataFrame, list[list[str]], list[int], set[tuple[int, int]], np.ndarray]:
+    feature_sets = present_feature_sets(per_run)
     rows, cell_text, best_cols, ties, pct = [], [], [], set(), []
     for target, label, fmt in TARGETS:
         sub = per_run[per_run["target"] == target]
         if sub.empty:
             continue
-        wide = sub.pivot(index="run", columns="feature_set", values="mae").reindex(columns=FEATURE_SETS)
+        wide = sub.pivot(index="run", columns="feature_set", values="mae").reindex(columns=feature_sets)
         mean, sd = wide.mean(), wide.std()
         best = int(np.nanargmin(mean.to_numpy()))
         r = len(cell_text)
-        for c, fs in enumerate(FEATURE_SETS):
-            if c != best and not (wide[FEATURE_SETS[best]] < wide[fs]).all():
+        for c, fs in enumerate(feature_sets):
+            if c != best and not (wide[feature_sets[best]] < wide[fs]).all():
                 ties.add((r, c))
         cell_text.append([fmt.format(mu, s) if not np.isnan(s) else fmt.split("±")[0].format(mu)
                           for mu, s in zip(mean, sd)])
         best_cols.append(best)
         pct.append(((mean - mean.iloc[best]) / mean.iloc[best] * 100).to_numpy())
-        for c, fs in enumerate(FEATURE_SETS):
+        for c, fs in enumerate(feature_sets):
             picks = sub[sub["feature_set"] == fs]
             rows.append({
                 "target": target,
@@ -222,9 +247,9 @@ def summarize(per_run: pd.DataFrame) -> tuple[pd.DataFrame, list[list[str]], lis
     return pd.DataFrame(rows), cell_text, best_cols, ties, np.vstack(pct)
 
 
-def plot_feature_sets(cell_text, best_cols, ties, pct, labels, n_seeds, vmax, out: Path) -> None:
-    fig, ax = plt.subplots(figsize=(2.6 + 2.3 * len(FEATURE_SETS) + 1.0, 0.62 * len(cell_text) + 2.6), facecolor=SURFACE)
-    draw_heatmap(ax, pct, cell_text, labels, [FEATURE_LABELS[f] for f in FEATURE_SETS], best_cols, vmax, tie_cells=ties)
+def plot_feature_sets(cell_text, best_cols, ties, pct, labels, feature_sets, n_seeds, vmax, out: Path) -> None:
+    fig, ax = plt.subplots(figsize=(2.6 + 2.3 * len(feature_sets) + 1.0, 0.62 * len(cell_text) + 2.6), facecolor=SURFACE)
+    draw_heatmap(ax, pct, cell_text, labels, [FEATURE_LABELS[f] for f in feature_sets], best_cols, vmax, tie_cells=ties)
     add_colorbar(fig, ax, vmax, f"% worse than the best feature set in that row (capped at {vmax:.0f}%)", "%.0f%%")
     fig.suptitle("Test MAE by feature set — ★ best, ≈ tied with it", x=0.01, ha="left", fontsize=12.5, color=TEXT_PRIMARY)
     note = (f"Mean ± SD over {n_seeds} seeds. ConforFormer pooling picked per seed by validation MAE. "
@@ -265,9 +290,10 @@ def plot_validation(selection: pd.DataFrame, vmax: float, out: Path) -> None:
 def main() -> int:
     args = parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    metrics, selection = load(args.runs)
+    metrics, selection = load(args.runs, args.extra_runs)
     per_run = feature_set_table(metrics, selection)
     table, cell_text, best_cols, ties, pct = summarize(per_run)
+    feature_sets = present_feature_sets(per_run)
     labels = [label for target, label, _ in TARGETS if target in set(per_run["target"])]
     n_seeds = len(args.runs)
 
@@ -279,7 +305,7 @@ def main() -> int:
         md = "```\n" + shown.to_string(index=False) + "\n```"
     (args.out_dir / "feature_set_comparison.md").write_text(
         f"# ConforFormer vs Morgan feature sets ({n_seeds} seed(s))\n\n{md}\n", encoding="utf-8")
-    plot_feature_sets(cell_text, best_cols, ties, pct, labels, n_seeds, args.vmax,
+    plot_feature_sets(cell_text, best_cols, ties, pct, labels, feature_sets, n_seeds, args.vmax,
                       args.out_dir / "feature_set_comparison.png")
     plot_validation(selection, args.vmax, args.out_dir / "model_by_features_validation.png")
 
