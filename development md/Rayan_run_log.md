@@ -345,6 +345,31 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
   have rewritten the first small files (e.g. `split_assignments.csv`) in the same folders with identical content
   (deterministic split). **Check when done:** split counts in `leakage_check.json` match the prediction files.
 - Lesson: run `squeue -u rayan` before submitting to avoid duplicates.
+- Status 2026-12-02: 29274170 / 171 / 173 COMPLETED (2 h 46 min, 3 h 11 min, 3 h 24 min). 172 and 174 still running
+  on c267 / c278 at ~8 h (8/28 and 14/28 prediction files at 07:57 EST). Per-file timestamps show the slow runs are
+  uniformly ~3× slower on every file (node speed), not stuck; estimated finish the same day.
+- Duplicate check (molecule seeds 0–2): every prediction file's rows are `final_test` rows of its own
+  `split_assignments.csv`; test sets of different seeds overlap ~22% (as expected for independent 20% splits);
+  leakage 0 for all three. **Caveat cleared.**
+
+### 3-seed result (molecule split, 2026-12-02)
+`python scripts/summarize_conforformer_results.py --runs <run>_seed0 <run>_seed1 <run>_seed2 --out-dir
+outputs/conforformer/summary_molecule_3seeds` (local, not committed).
+
+Test MAE, mean ± SD over seeds 0–2 (% vs Morgan; model picked by validation MAE):
+
+| Target | Morgan | ConforFormer | ConforFormer + Morgan |
+|---|---|---|---|
+| Absorption (nm) | **21.6 ± 0.3** (RF) | 29.7 ± 0.7 (+37%, MLP) | 23.9 ± 0.3 (+10%, ExtraTrees) |
+| Emission (nm) | **25.8 ± 0.3** (RF) | 31.6 ± 1.2 (+22%, MLP) | 28.2 ± 0.5 (+9%, ExtraTrees) |
+| Stokes shift (nm) | **18.0 ± 0.5** (RF) | 22.4 ± 0.6 (+24%, MLP) | 18.7 ± 0.7 (+4%, ExtraTrees) |
+| Quantum yield | **0.144 ± 0.004** (RF) | 0.178 ± 0.003 (+23%, ExtraTrees/MLP) | 0.154 ± 0.004 (+7%, ExtraTrees/MLP) |
+
+- Paired bootstrap, pooled over the 3 test sets (MAE − Morgan MAE, 95% CI): ConforFormer absorption +8.0 [7.6, 8.4] nm,
+  emission +5.8 [5.4, 6.2], Stokes +4.4 [4.1, 4.7], QY +0.034 [0.031, 0.036]; combined absorption +2.2 [2.0, 2.5],
+  emission +2.4 [2.2, 2.6], Stokes +0.7 [0.6, 0.8], QY +0.010 [0.009, 0.012]. **All 24 per-seed CIs exclude 0.**
+- Conclusion (molecule split): seed 0 was representative. Frozen ConforFormer embeddings are consistently worse than
+  Morgan fingerprints, and adding them to Morgan makes tree models worse, not better.
 
 ### Uni-Mol fine-tuning (2026-12-02, PR #10)
 - Why: frozen ConforFormer lost to Morgan; the real test of transformer training is fine-tuning. UniProp audit (D1):
@@ -367,6 +392,7 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
 - [x] Predict case-study dyes with baseline models.
 - [ ] Meet Prof. Zhao: show baseline + case-study figure; agree on chemistry priorities.
 - [ ] Phase 2: set up ConforFormer (3D transformer) on Nibi; canary run, then full dataset; compare with RF
-  on the same molecule split and on the case-study dyes. (Seed 0 done 2026-12-02: worse than Morgan; seeds 1–2 and
-  scaffold running.)
-- [ ] Phase 3: transformer fine-tuning — Uni-Mol (PR #10) on Nibi; optional 2D transformer comparison later.
+  on the same molecule split and on the case-study dyes. (Molecule split, 3 seeds, done 2026-12-02: worse than
+  Morgan; scaffold seeds 0 and 2 still running.)
+- [ ] Phase 3: transformer fine-tuning — Uni-Mol (PR #10, merged 2026-12-02) on Nibi; optional 2D transformer
+  comparison later.
