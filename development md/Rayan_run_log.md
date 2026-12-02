@@ -385,6 +385,23 @@ Test MAE, mean ± SD over seeds 0–2 (% vs Morgan; model picked by validation M
 - Nibi plan (`docs/unimol/UNIMOL_FINETUNE.md`): venv `fluorcast-unimol`, pre-download weights to
   `~/scratch/unimol_weights` (compute nodes are offline), conformer-cache CPU job, then 6 H100 jobs on the same
   molecule/scaffold seed splits.
+- Nibi setup done 2026-12-02: venv `~/scratch/venvs/fluorcast-unimol` (torch 2.14.1, CUDA 13.2, unimol_tools 0.1.6,
+  numpy 2.2.2, pandas 3.0.0 from scipy-stack), weights in `~/scratch/unimol_weights`; 30-dye conformer test on the
+  login node: 30/30 OK. Gotcha: the repo `requirements.txt` pins `numpy<2.0`, which breaks unimol_tools — do not
+  install it in this venv (doc fixed). "Failed to patch pandas" (RDKit PandasTools vs pandas 3) is harmless.
+- Submitted 2026-12-02 (molecule weights, 40 epochs max, patience 8, batch 64):
+
+| Job | What |
+|---|---|
+| 29319587 | conformer cache (CPU, 16 cores) |
+| 29319588 | fine-tune, molecule seed 0 |
+| 29319589 | fine-tune, scaffold seed 0 |
+| 29319590 | fine-tune, molecule seed 1 |
+| 29319591 | fine-tune, scaffold seed 1 |
+| 29319592 | fine-tune, molecule seed 2 |
+| 29319593 | fine-tune, scaffold seed 2 |
+
+  Fine-tuning jobs depend on 29319587 (`afterok`). Outputs: `outputs/unimol/full_20261201T020605Z_<split>_molecule/`.
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
