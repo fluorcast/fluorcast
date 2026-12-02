@@ -309,8 +309,57 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
   all `status ok`. Its default feature set is the combined one, so this only works after PR #7. Values are
   meaningless (256-dye model). On Nibi after the run:
   `--model-root models/conforformer_downstream/full_20261201T020605Z_seed0`.
-- [ ] Full run finished  - [ ] Seeds 1 and 2 (training only)  - [ ] Download + `summarize_conforformer_results.py`
+- [x] Full run finished  - [ ] Seeds 1 and 2 (training only)  - [x] Download + `summarize_conforformer_results.py` (seed 0)
   - [ ] Case-study dyes with ConforFormer
+
+### Seed 0 result (molecule split, 2026-12-02)
+- Embedding: 33,929 / 33,965 dyes (36 terminal failures, `failed_molecules.csv`). Finalize 29160282 COMPLETED (50 s);
+  training 29160283 COMPLETED in 9 h 22 min. Split 40,058 / 13,353 / 13,353 rows, leakage 0.
+- Test MAE (best model per feature set; pooling chosen by validation MAE):
+
+| Target | Morgan | ConforFormer | ConforFormer + Morgan |
+|---|---|---|---|
+| Absorption (nm) | **22.0** (RF) | 28.9 (MLP) | 23.6 (ExtraTrees) |
+| Emission (nm) | **25.6** (RF) | 30.2 (MLP) | 27.6 (ExtraTrees) |
+| Stokes shift (nm) | **17.6** (RF) | 21.7 (MLP) | 18.0 (ExtraTrees) |
+| Quantum yield | **0.140** (RF) | 0.175 (ExtraTrees) | 0.151 (ExtraTrees) |
+
+- Paired bootstrap (95% CI of MAE − Morgan MAE): every ConforFormer and combined feature set is **significantly worse
+  than Morgan** (CI excludes 0), e.g. absorption ConforFormer +6.9 nm [6.2, 7.6], combined +1.6 nm [1.3, 2.0].
+- Interpretation: frozen generic 3D embeddings carry signal (MLP on them reaches 30.2 nm validation for absorption vs
+  46 nm for Ridge) but less than fingerprints. Combining hurts RF specifically: RF validation absorption MAE 22.8 nm
+  with Morgan vs 31.4 nm with ConforFormer + Morgan — the 512 dense values dominate RF splits over the 2,048 bits.
+  A PCA-compressed embedding would test whether the combined result is a mixing artifact.
+- Figures: `outputs/plots/conforformer_seed0/` (feature-set heatmap, paired bootstrap, model × feature set).
+
+### More training jobs (submitted 2026-12-02)
+| Job | Split / seed |
+|---|---|
+| 29274170 | molecule, seed 1 |
+| 29274171 | molecule, seed 2 |
+| 29274172 | scaffold, seed 0 |
+| 29274173 | scaffold, seed 1 |
+| 29274174 | scaffold, seed 2 |
+
+- The same 5 jobs were accidentally submitted again (29274752–29274756) and cancelled ~30 s after they started; they may
+  have rewritten the first small files (e.g. `split_assignments.csv`) in the same folders with identical content
+  (deterministic split). **Check when done:** split counts in `leakage_check.json` match the prediction files.
+- Lesson: run `squeue -u rayan` before submitting to avoid duplicates.
+
+### Uni-Mol fine-tuning (2026-12-02, PR #10)
+- Why: frozen ConforFormer lost to Morgan; the real test of transformer training is fine-tuning. UniProp audit (D1):
+  no real UniProp model ever ran (dummy training, environment never working on Nibi) → set aside for now.
+- `unimol_tools` 0.1.6 (separate WSL conda env `unimol`): pretrained Uni-Mol, full fine-tuning, general (`molecule`) and
+  OLED-emitter (`oled`) weights; no native solvent input.
+- New `scripts/train_unimol_finetune.py`: Uni-Mol CLS representation + same solvent descriptors → multi-task head
+  (absorption, emission, QY, Stokes; NaN labels masked); exact ConforFormer split via `split_assignments.csv`; best epoch
+  on model-selection; ConforFormer-style outputs. `summarize_conforformer_results.py --extra-runs` adds it as a column.
+- Laptop canary (RTX 3060): molecule weights ~7 s/epoch, OLED ~1–2 s/epoch (no H). Works end to end; accuracy not
+  meaningful at 256 dyes (canary QY validation mean 0.61 vs test 0.17 → epoch selection misleads on tiny data).
+- Fix found: the OLED checkpoint needs `argparse.Namespace` allow-listed for `torch.load` (PyTorch ≥ 2.6).
+- Nibi plan (`docs/unimol/UNIMOL_FINETUNE.md`): venv `fluorcast-unimol`, pre-download weights to
+  `~/scratch/unimol_weights` (compute nodes are offline), conformer-cache CPU job, then 6 H100 jobs on the same
+  molecule/scaffold seed splits.
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
@@ -318,5 +367,6 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
 - [x] Predict case-study dyes with baseline models.
 - [ ] Meet Prof. Zhao: show baseline + case-study figure; agree on chemistry priorities.
 - [ ] Phase 2: set up ConforFormer (3D transformer) on Nibi; canary run, then full dataset; compare with RF
-  on the same molecule split and on the case-study dyes. (Setup + canary done; full run submitted 2026-11-30.)
-- [ ] Phase 3: UniProp fine-tuning (or SMILES transformer), depending on Phase 2 and prof's priorities.
+  on the same molecule split and on the case-study dyes. (Seed 0 done 2026-12-02: worse than Morgan; seeds 1–2 and
+  scaffold running.)
+- [ ] Phase 3: transformer fine-tuning — Uni-Mol (PR #10) on Nibi; optional 2D transformer comparison later.
