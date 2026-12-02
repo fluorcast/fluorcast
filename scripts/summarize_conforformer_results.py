@@ -13,6 +13,14 @@ model_by_features_validation.png
     Validation MAE of every candidate model for every feature set / pooling
     (mean over seeds), one panel per target.
 
+paired_bootstrap_vs_morgan.csv / .png
+    Is a feature set really better than Morgan? All feature sets in a run are
+    tested on the same dyes, so the per-dye absolute errors are paired by row_id
+    and resampled (bootstrap) to get a 95% confidence interval for
+    MAE(feature set) - MAE(Morgan). Negative = better than Morgan. Given per seed
+    and for all seeds together (each bootstrap draw resamples dyes within every
+    seed and averages the seed means). Needs the run's ``predictions/`` folder.
+
 Example (seed folders from the Nibi run):
 
     python scripts/summarize_conforformer_results.py \
@@ -67,6 +75,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runs", type=Path, nargs="+", required=True, help="Downstream output folders, one per seed.")
     parser.add_argument("--out-dir", type=Path, default=Path("outputs/plots/conforformer"))
     parser.add_argument("--vmax", type=float, default=50.0, help="Cap for the '%% worse than best' colour scale.")
+    parser.add_argument("--bootstrap", type=int, default=2000, help="Bootstrap draws for the paired test (0 = skip).")
     return parser.parse_args()
 
 
@@ -75,6 +84,9 @@ def load(runs: list[Path]) -> tuple[pd.DataFrame, pd.DataFrame]:
     for seed_index, run in enumerate(runs):
         m = pd.read_csv(run / "metrics.csv")
         m = m[(m["split"] == "final_test") & (m["model"] != "absorption_emission_derived")]
+        # Prediction files are found by name inside the run folder, so downloaded copies work too.
+        m["prediction_file"] = [run / "predictions" / f"{t}__{p}__{f}.csv"
+                                for t, p, f in zip(m["target"], m["pooling_method"], m["feature_set"])]
         metrics.append(m.assign(run=seed_index))
         selection.append(pd.read_csv(run / "selection_results.csv").assign(run=seed_index))
     return pd.concat(metrics, ignore_index=True), pd.concat(selection, ignore_index=True)
@@ -85,8 +97,93 @@ def feature_set_table(metrics: pd.DataFrame, selection: pd.DataFrame) -> pd.Data
     val = (selection.groupby(["run", "target", "feature_set", "pooling_method"])["validation_mae"].min()
            .rename("validation_mae").reset_index())
     picked = val.loc[val.groupby(["run", "target", "feature_set"])["validation_mae"].idxmin()]
-    return picked.merge(metrics[["run", "target", "feature_set", "pooling_method", "model", "count", "mae"]],
+    return picked.merge(metrics[["run", "target", "feature_set", "pooling_method", "model", "count", "mae",
+                                 "prediction_file"]],
                         on=["run", "target", "feature_set", "pooling_method"], how="left")
+
+
+def paired_differences(per_run: pd.DataFrame) -> dict[tuple[str, str], dict[int, np.ndarray]]:
+    """Per (target, feature set): per-dye |error| minus Morgan's |error| on the same test rows, per run."""
+    out: dict[tuple[str, str], dict[int, np.ndarray]] = {}
+    for (run, target), group in per_run.groupby(["run", "target"]):
+        files = dict(zip(group["feature_set"], group["prediction_file"]))
+        if "morgan_solvent" not in files or not Path(files["morgan_solvent"]).exists():
+            continue
+
+        def abs_error(path: Path) -> pd.Series:
+            p = pd.read_csv(path)
+            p = p[p["split"] == "final_test"]
+            return (p["y_true"] - p["y_pred"]).abs().set_axis(p["row_id"])
+
+        base = abs_error(files["morgan_solvent"])
+        for fs, path in files.items():
+            if fs == "morgan_solvent" or not Path(path).exists():
+                continue
+            other = abs_error(path)
+            common = base.index.intersection(other.index)
+            out.setdefault((target, fs), {})[run] = (other[common] - base[common]).to_numpy()
+    return out
+
+
+def bootstrap_table(diffs: dict[tuple[str, str], dict[int, np.ndarray]], n_boot: int, seed: int = 0) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    rows = []
+
+    def ci(samples_by_run: list[np.ndarray]) -> tuple[float, float, float]:
+        point = float(np.mean([d.mean() for d in samples_by_run]))
+        draws = np.mean([d[rng.integers(0, len(d), size=(n_boot, len(d)))].mean(axis=1) for d in samples_by_run], axis=0)
+        return point, float(np.percentile(draws, 2.5)), float(np.percentile(draws, 97.5))
+
+    for target, _, _ in TARGETS:
+        for fs in FEATURE_SETS[1:]:
+            by_run = diffs.get((target, fs))
+            if not by_run:
+                continue
+            groups = [(str(r), [d]) for r, d in sorted(by_run.items())]
+            if len(by_run) > 1:
+                groups.append(("all", [d for _, d in sorted(by_run.items())]))
+            for label, samples in groups:
+                point, lo, hi = ci(samples)
+                rows.append({
+                    "target": target, "feature_set": fs, "seed": label,
+                    "n_test_rows": int(sum(len(d) for d in samples)),
+                    "mae_minus_morgan": point, "ci95_low": lo, "ci95_high": hi,
+                    "verdict": "better than Morgan" if hi < 0 else "worse than Morgan" if lo > 0 else "no clear difference",
+                })
+    return pd.DataFrame(rows)
+
+
+def plot_bootstrap(table: pd.DataFrame, out: Path) -> None:
+    """Dot + 95% CI per target and feature set (all seeds if available); 0 = same as Morgan."""
+    show = table[table["seed"] == "all"] if (table["seed"] == "all").any() else table
+    targets = [t for t in TARGETS if t[0] in set(show["target"])]
+    colors = {"conforformer_solvent": "#257de0", "conforformer_morgan_solvent": "#f47230"}
+    fig, axes = plt.subplots(1, len(targets), figsize=(3.3 * len(targets) + 0.6, 3.0), facecolor=SURFACE, squeeze=False)
+    for ax, (target, label, fmt) in zip(axes[0], targets):
+        sub = show[show["target"] == target].reset_index(drop=True)
+        ax.axvline(0, color=TEXT_SECONDARY, linewidth=1)
+        for i, row in sub.iterrows():
+            ax.plot([row["ci95_low"], row["ci95_high"]], [i, i], color=colors[row["feature_set"]], linewidth=2,
+                    solid_capstyle="round")
+            ax.scatter([row["mae_minus_morgan"]], [i], s=70, color=colors[row["feature_set"]], edgecolor=SURFACE,
+                       linewidth=2, zorder=3)
+        ax.set_yticks(range(len(sub)))
+        ax.set_yticklabels([FEATURE_LABELS[f] for f in sub["feature_set"]] if ax is axes[0][0] else [""] * len(sub),
+                           fontsize=10, color=TEXT_PRIMARY)
+        ax.set_ylim(len(sub) - 0.5, -0.5)
+        ax.set_title(label, loc="left", fontsize=11, color=TEXT_PRIMARY)
+        ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(4))
+        ax.tick_params(axis="x", labelsize=9, colors=TEXT_SECONDARY, length=0)
+        ax.tick_params(axis="y", length=0)
+        for side in ("top", "right", "left"):
+            ax.spines[side].set_visible(False)
+        ax.grid(axis="x", color="#e6e6e6")
+        ax.set_axisbelow(True)
+    fig.suptitle("MAE difference vs Morgan with 95% CI (paired bootstrap) — left of 0 = better than Morgan",
+                 x=0.01, ha="left", fontsize=12, color=TEXT_PRIMARY)
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.savefig(out, dpi=200, facecolor=SURFACE)
+    plt.close(fig)
 
 
 def summarize(per_run: pd.DataFrame) -> tuple[pd.DataFrame, list[list[str]], list[int], set[tuple[int, int]], np.ndarray]:
@@ -185,6 +282,16 @@ def main() -> int:
     plot_feature_sets(cell_text, best_cols, ties, pct, labels, n_seeds, args.vmax,
                       args.out_dir / "feature_set_comparison.png")
     plot_validation(selection, args.vmax, args.out_dir / "model_by_features_validation.png")
+
+    if args.bootstrap > 0:
+        boot = bootstrap_table(paired_differences(per_run), args.bootstrap)
+        if boot.empty:
+            print("Paired bootstrap skipped: no predictions/ folders found in the runs.")
+        else:
+            boot.to_csv(args.out_dir / "paired_bootstrap_vs_morgan.csv", index=False)
+            plot_bootstrap(boot, args.out_dir / "paired_bootstrap_vs_morgan.png")
+            shown_boot = boot.assign(feature_set=boot["feature_set"].map(FEATURE_LABELS)).round(4)
+            print("\nPaired bootstrap (MAE - Morgan MAE, 95% CI):\n" + shown_boot.to_string(index=False))
 
     print(shown[["target", "feature_set", "test_mae_mean", "test_mae_sd", "pct_vs_morgan", "best",
                  "tied_with_best", "pooling_picked", "model_picked"]].to_string(index=False))

@@ -144,15 +144,18 @@ bash slurm/conforformer/submit_full_pipeline.sh
 
 Optional controls include `FLUORCAST_RUN_ROOT`, `FLUORCAST_SHARD_SIZE`,
 `FLUORCAST_CPU_ARRAY_LIMIT`, `FLUORCAST_GPU_ARRAY_LIMIT`,
-`FLUORCAST_SKIP_TRAINING=1`, and `FLUORCAST_SEED` (training seed, default 0).
+`FLUORCAST_SKIP_TRAINING=1`, `FLUORCAST_SEED` (training seed, default 0) and
+`FLUORCAST_SPLIT_TYPE` (`molecule` default, `scaffold`, or `random`).
 
-Downstream outputs and models are written to `<run_id>_seed<seed>` folders. To
-train more seeds on the same embeddings without redoing conformers or
+Downstream outputs and models are written to `<run_id>_seed<seed>` folders for
+the molecule split and `<run_id>_<split>_seed<seed>` for other splits. To train
+more seeds or splits on the same embeddings without redoing conformers or
 embeddings, submit only the training job:
 
 ```bash
 export FLUORCAST_RUN_ROOT=outputs/conforformer/full_dataset/<run_id>
 for s in 1 2; do FLUORCAST_SEED=$s sbatch slurm/conforformer/train_downstream.sbatch; done
+for s in 0 1 2; do FLUORCAST_SPLIT_TYPE=scaffold FLUORCAST_SEED=$s sbatch slurm/conforformer/train_downstream.sbatch; done
 ```
 
 ## Monitoring And Recovery
