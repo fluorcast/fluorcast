@@ -44,7 +44,7 @@ source ~/scratch/venvs/fluorcast-unimol/bin/activate
 python -m pip install --no-index --upgrade pip
 python -m pip install -r requirements.txt
 python -m pip install --no-index torch
-python -m pip install unimol_tools huggingface_hub
+python -m pip install "unimol_tools==0.1.6" huggingface_hub   # version tested on the laptop
 python -c "import torch, unimol_tools; print(torch.__version__, 'cuda build', torch.version.cuda)"
 
 # Compute nodes have no internet: download the pretrained weights now.
