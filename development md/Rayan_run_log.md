@@ -453,6 +453,10 @@ Test MAE mean ± SD; paired bootstrap pooled over seeds (Uni-Mol − Morgan, 95%
   Morgan only in 0.9–1.0 (9.8 vs 13.2 nm).
 - Large-dye weakness is not the 256-atom crop: only 110 dyes (0.32% of rows) exceed 256 atoms with H. More likely the
   pretraining set (drug-sized molecules). Candidate tests: OLED weights (no H, emitter pretraining), more epochs.
+- OLED run submitted 2026-12-02 ~22:30 EST (`FLUORCAST_UNIMOL_DATA_TYPE=oled`, H-free conformers
+  `outputs/unimol/conformers_noh.pkl`; outputs `outputs/unimol/full_20261201T020605Z_<split>_oled/`): conformer job
+  finished within minutes; fine-tune jobs 29353367, 29353371, 29353373, 29353376, 29353377, 29353378 (molecule and
+  scaffold, seeds 0–2) all running at once on g12/g19/g20.
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
