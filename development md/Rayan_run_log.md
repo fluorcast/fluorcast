@@ -234,7 +234,7 @@ Downloaded to laptop `outputs/` (tar + scp). Best model per target/split = lowes
 - Pinned versions: Uni-Core `ace6fae1`, ConforFormer submodule `f3095c5`, checkpoint `ConforFormer.pt`
   from Hugging Face, dictionary `configs/conforformer/OMOL_full_dict.txt`.
 - Slurm account: `export SBATCH_ACCOUNT=def-yzhao` before `submit_full_pipeline.sh` (scripts set none).
-- [x] Laptop setup (Phase 1, 2026-11-30)  - [x] Laptop GPU smoke test (Phase 2, 2026-11-30)  - [x] Laptop canary (Phase 3, 2026-11-30)  - [ ] Nibi setup  - [ ] Nibi full run
+- [x] Laptop setup (Phase 1, 2026-11-30)  - [x] Laptop GPU smoke test (Phase 2, 2026-11-30)  - [x] Laptop canary (Phase 3, 2026-11-30)  - [x] Nibi setup (2026-11-30)  - [ ] Nibi full run (submitted 2026-11-30)
 
 ### Phase 1 result (laptop, 2026-11-30)
 - Python 3.11.18, PyTorch 2.6.0+cu124 (CUDA available, RTX 3060), Uni-Core 0.0.1 @ `ace6fae`, lmdb 3.0.0.
@@ -275,6 +275,237 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
   - Downstream models are Ridge (α 0.1/1/10), ExtraTrees (200 trees) and HistGB — **no RF**, which is the best
     baseline model elsewhere.
   - Conformer job requests 8 CPUs per shard but the step ran on one core.
+- Decisions (2026-11-30, PR #7): add RF (500 trees, same as baseline), train all three feature sets, 3 seeds via
+  `FLUORCAST_SEED` (`<run_id>_seed<N>` folders), training limit 48 h. Laptop re-check: training 2 min 24 s,
+  `rf` among 7 candidates, all three feature sets present; RF selected in 10 of 28 combinations.
+
+### Model-comparison figures (2026-11-30, PR #8)
+- `plot_model_comparison_heatmaps.py split`: all 5 models × 4 properties × 3 splits, mean ± SD over 3 seeds,
+  ties = best model did not win on every seed. RF best in 8/12, ExtraTrees 4/12; ties: absorption/scaffold and
+  emission/scaffold (RF ≈ HistGB), QY/molecule (ExtraTrees ≈ RF). GBDT worst everywhere.
+- `scripts/summarize_conforformer_results.py`: Morgan vs ConforFormer vs combined per target (pooling chosen by
+  validation MAE), plus validation MAE of every model × feature set. Tested on the canary.
+
+### Phase 4: Nibi setup and full run (2026-11-30)
+- Venv `~/scratch/venvs/fluorcast-conforformer` (Python 3.11.5, `--system-site-packages`), PyTorch 2.14.1 with
+  CUDA 13.2 (Alliance wheel; laptop has 2.6.0 — the full run is entirely on Nibi so results are consistent).
+- Checkpoint sha256 identical to laptop (`161c09f4…848f4a`); backup in `~/projects/def-yzhao/rayan/conforformer/`.
+  `upstream_import_succeeded: true`, `compatible: true`.
+- Nibi notes: `scratch` was very slow that day — `python -m venv` hung; **use `virtualenv --no-download`**
+  (took 4 min instead of seconds); `pip install -r requirements.txt` took ~45 min (plotly has thousands of files).
+  ssh with `-o ServerAliveInterval=60` to avoid dropped connections.
+- H100 smoke test (`salloc --gpus=h100:1`, node g7): ethanol and coumarin, status ok, finite, deterministic.
+- **Full run submitted** with `submit_full_pipeline.sh`, `SBATCH_ACCOUNT=def-yzhao`, `FLUORCAST_SEED=0`:
+  run ID `full_20261201T020605Z`, 266 shards.
+
+| Job | ID | Stage |
+|---|---|---|
+| Conformers (array 0–265, 16 at a time) | 29160264 | first shards written, no errors |
+| Embeddings (H100, 4 at a time) | 29160281 | waits for conformers |
+| Finalize | 29160282 | waits |
+| Downstream training, seed 0 (48 h) | 29160283 | waits |
+
+- Case-study prediction test (laptop, canary models): `predict_conforformer_case.py` on the 5 case-study dyes →
+  all `status ok`. Its default feature set is the combined one, so this only works after PR #7. Values are
+  meaningless (256-dye model). On Nibi after the run:
+  `--model-root models/conforformer_downstream/full_20261201T020605Z_seed0`.
+- [x] Full run finished  - [ ] Seeds 1 and 2 (training only)  - [x] Download + `summarize_conforformer_results.py` (seed 0)
+  - [ ] Case-study dyes with ConforFormer
+
+### Seed 0 result (molecule split, 2026-12-02)
+- Embedding: 33,929 / 33,965 dyes (36 terminal failures, `failed_molecules.csv`). Finalize 29160282 COMPLETED (50 s);
+  training 29160283 COMPLETED in 9 h 22 min. Split 40,058 / 13,353 / 13,353 rows, leakage 0.
+- Test MAE (best model per feature set; pooling chosen by validation MAE):
+
+| Target | Morgan | ConforFormer | ConforFormer + Morgan |
+|---|---|---|---|
+| Absorption (nm) | **22.0** (RF) | 28.9 (MLP) | 23.6 (ExtraTrees) |
+| Emission (nm) | **25.6** (RF) | 30.2 (MLP) | 27.6 (ExtraTrees) |
+| Stokes shift (nm) | **17.6** (RF) | 21.7 (MLP) | 18.0 (ExtraTrees) |
+| Quantum yield | **0.140** (RF) | 0.175 (ExtraTrees) | 0.151 (ExtraTrees) |
+
+- Paired bootstrap (95% CI of MAE − Morgan MAE): every ConforFormer and combined feature set is **significantly worse
+  than Morgan** (CI excludes 0), e.g. absorption ConforFormer +6.9 nm [6.2, 7.6], combined +1.6 nm [1.3, 2.0].
+- Interpretation: frozen generic 3D embeddings carry signal (MLP on them reaches 30.2 nm validation for absorption vs
+  46 nm for Ridge) but less than fingerprints. Combining hurts RF specifically: RF validation absorption MAE 22.8 nm
+  with Morgan vs 31.4 nm with ConforFormer + Morgan — the 512 dense values dominate RF splits over the 2,048 bits.
+  A PCA-compressed embedding would test whether the combined result is a mixing artifact.
+- Figures: `outputs/plots/conforformer_seed0/` (feature-set heatmap, paired bootstrap, model × feature set).
+
+### More training jobs (submitted 2026-12-02)
+| Job | Split / seed |
+|---|---|
+| 29274170 | molecule, seed 1 |
+| 29274171 | molecule, seed 2 |
+| 29274172 | scaffold, seed 0 |
+| 29274173 | scaffold, seed 1 |
+| 29274174 | scaffold, seed 2 |
+
+- The same 5 jobs were accidentally submitted again (29274752–29274756) and cancelled ~30 s after they started; they may
+  have rewritten the first small files (e.g. `split_assignments.csv`) in the same folders with identical content
+  (deterministic split). **Check when done:** split counts in `leakage_check.json` match the prediction files.
+- Lesson: run `squeue -u rayan` before submitting to avoid duplicates.
+- Status 2026-12-02: 29274170 / 171 / 173 COMPLETED (2 h 46 min, 3 h 11 min, 3 h 24 min). 172 and 174 still running
+  on c267 / c278 at ~8 h (8/28 and 14/28 prediction files at 07:57 EST). Per-file timestamps show the slow runs are
+  uniformly ~3× slower on every file (node speed), not stuck; estimated finish the same day.
+- Duplicate check (molecule seeds 0–2): every prediction file's rows are `final_test` rows of its own
+  `split_assignments.csv`; test sets of different seeds overlap ~22% (as expected for independent 20% splits);
+  leakage 0 for all three. **Caveat cleared.**
+
+### 3-seed result (molecule split, 2026-12-02)
+`python scripts/summarize_conforformer_results.py --runs <run>_seed0 <run>_seed1 <run>_seed2 --out-dir
+outputs/conforformer/summary_molecule_3seeds` (local, not committed).
+
+Test MAE, mean ± SD over seeds 0–2 (% vs Morgan; model picked by validation MAE):
+
+| Target | Morgan | ConforFormer | ConforFormer + Morgan |
+|---|---|---|---|
+| Absorption (nm) | **21.6 ± 0.3** (RF) | 29.7 ± 0.7 (+37%, MLP) | 23.9 ± 0.3 (+10%, ExtraTrees) |
+| Emission (nm) | **25.8 ± 0.3** (RF) | 31.6 ± 1.2 (+22%, MLP) | 28.2 ± 0.5 (+9%, ExtraTrees) |
+| Stokes shift (nm) | **18.0 ± 0.5** (RF) | 22.4 ± 0.6 (+24%, MLP) | 18.7 ± 0.7 (+4%, ExtraTrees) |
+| Quantum yield | **0.144 ± 0.004** (RF) | 0.178 ± 0.003 (+23%, ExtraTrees/MLP) | 0.154 ± 0.004 (+7%, ExtraTrees/MLP) |
+
+- Paired bootstrap, pooled over the 3 test sets (MAE − Morgan MAE, 95% CI): ConforFormer absorption +8.0 [7.6, 8.4] nm,
+  emission +5.8 [5.4, 6.2], Stokes +4.4 [4.1, 4.7], QY +0.034 [0.031, 0.036]; combined absorption +2.2 [2.0, 2.5],
+  emission +2.4 [2.2, 2.6], Stokes +0.7 [0.6, 0.8], QY +0.010 [0.009, 0.012]. **All 24 per-seed CIs exclude 0.**
+- Conclusion (molecule split): seed 0 was representative. Frozen ConforFormer embeddings are consistently worse than
+  Morgan fingerprints, and adding them to Morgan makes tree models worse, not better.
+
+### Error breakdown (molecule split, 3 seeds, 2026-12-02, PR #11)
+`scripts/analyze_feature_set_errors.py` (WSL `fluorcast-cf`, ~3.5 min) → `outputs/conforformer/errors_molecule_3seeds/`.
+Same paired bootstrap vs Morgan, inside groups of test dyes.
+- Dye class (FluoDB tag), size, flexibility, solvent: ConforFormer alone is worse than Morgan in essentially every
+  group; its deficit grows with size and flexibility (absorption +3 nm for ≤20 heavy atoms, +12 nm for >70; +5 nm
+  for 0–2 rotatable bonds, +12 nm for >10) — the frozen 3D embedding handles large, floppy dyes worst.
+- **Exception: dyes unlike the training set.** Similarity to the nearest training dye (Tanimoto, Morgan r=2) < 0.4
+  (~85 dyes / ~200 rows per seed): ConforFormer beats Morgan on all 3 seeds — absorption −6.4 nm [−11.0, −1.9]
+  (MAE 60 vs 66), emission −20.6 nm [−25.0, −16.3] (MAE ~50 vs ~70). Crossover near similarity 0.5; above it Morgan's
+  lead grows with similarity (emission 0.9–1.0: Morgan 14.5 vs ConforFormer 22.4 nm).
+- Reading: fingerprints win by recognising near-copies of training dyes (most of a random molecule split);
+  the 3D transformer generalises better to genuinely new chemistry, though both errors are large there. The scaffold
+  split (more novel test dyes) and fine-tuned Uni-Mol should be judged with this curve
+  (`mae_by_similarity.png`; `--extra-runs` adds Uni-Mol).
+- Caveat: ~250 group comparisons, so isolated small wins (e.g. Coumarin/Carbazole Stokes for the combined set) may be
+  chance; the low-similarity result is large and holds on every seed.
+- Test suite (WSL on the Windows checkout): 614 pass; 5 UniProp-only failures (no local `third_party/nablacolors`
+  clone; CRLF in a bash script's JSON) — unrelated to current work, left as is.
+
+### Uni-Mol fine-tuning (2026-12-02, PR #10)
+- Why: frozen ConforFormer lost to Morgan; the real test of transformer training is fine-tuning. UniProp audit (D1):
+  no real UniProp model ever ran (dummy training, environment never working on Nibi) → set aside for now.
+- `unimol_tools` 0.1.6 (separate WSL conda env `unimol`): pretrained Uni-Mol, full fine-tuning, general (`molecule`) and
+  OLED-emitter (`oled`) weights; no native solvent input.
+- New `scripts/train_unimol_finetune.py`: Uni-Mol CLS representation + same solvent descriptors → multi-task head
+  (absorption, emission, QY, Stokes; NaN labels masked); exact ConforFormer split via `split_assignments.csv`; best epoch
+  on model-selection; ConforFormer-style outputs. `summarize_conforformer_results.py --extra-runs` adds it as a column.
+- Laptop canary (RTX 3060): molecule weights ~7 s/epoch, OLED ~1–2 s/epoch (no H). Works end to end; accuracy not
+  meaningful at 256 dyes (canary QY validation mean 0.61 vs test 0.17 → epoch selection misleads on tiny data).
+- Fix found: the OLED checkpoint needs `argparse.Namespace` allow-listed for `torch.load` (PyTorch ≥ 2.6).
+- Nibi plan (`docs/unimol/UNIMOL_FINETUNE.md`): venv `fluorcast-unimol`, pre-download weights to
+  `~/scratch/unimol_weights` (compute nodes are offline), conformer-cache CPU job, then 6 H100 jobs on the same
+  molecule/scaffold seed splits.
+- Nibi setup done 2026-12-02: venv `~/scratch/venvs/fluorcast-unimol` (torch 2.14.1, CUDA 13.2, unimol_tools 0.1.6,
+  numpy 2.2.2, pandas 3.0.0 from scipy-stack), weights in `~/scratch/unimol_weights`; 30-dye conformer test on the
+  login node: 30/30 OK. Gotcha: the repo `requirements.txt` pins `numpy<2.0`, which breaks unimol_tools — do not
+  install it in this venv (doc fixed). "Failed to patch pandas" (RDKit PandasTools vs pandas 3) is harmless.
+- Submitted 2026-12-02 (molecule weights, 40 epochs max, patience 8, batch 64):
+
+| Job | What |
+|---|---|
+| 29319587 | conformer cache (CPU, 16 cores) |
+| 29319588 | fine-tune, molecule seed 0 |
+| 29319589 | fine-tune, scaffold seed 0 |
+| 29319590 | fine-tune, molecule seed 1 |
+| 29319591 | fine-tune, scaffold seed 1 |
+| 29319592 | fine-tune, molecule seed 2 |
+| 29319593 | fine-tune, scaffold seed 2 |
+
+  Fine-tuning jobs depend on 29319587 (`afterok`). Outputs: `outputs/unimol/full_20261201T020605Z_<split>_molecule/`.
+- All 7 COMPLETED: conformers 7 min 18 s (33,965 dyes, 0 failed); each fine-tune ~1 h 21 min on H100 (~2 min/epoch,
+  40 epochs; best epochs 34–40 — validation flat at the end as the learning rate decays to 0).
+- ConforFormer scaffold seed 2 (29274174) COMPLETED in 13 h 55 min; scaffold seed 0 (29274172) still running.
+
+### Uni-Mol fine-tuned vs Morgan (2026-12-02) — first transformer that beats fingerprints
+Test MAE mean ± SD; paired bootstrap pooled over seeds (Uni-Mol − Morgan, 95% CI).
+
+| Target | Morgan (RF) | Uni-Mol fine-tuned | Δ vs Morgan [95% CI] |
+|---|---|---|---|
+| **Molecule split, 3 seeds** | | | |
+| Absorption (nm) | 21.6 ± 0.3 | **18.0 ± 0.4** (−17%) | −3.7 [−4.0, −3.3] |
+| Emission (nm) | 25.8 ± 0.3 | **22.2 ± 0.3** (−14%) | −3.6 [−4.0, −3.3] |
+| Stokes shift (nm) | 18.0 ± 0.5 | 17.9 ± 0.4 (−1%) | −0.2 [−0.4, 0.04] (no clear difference) |
+| Quantum yield | 0.144 ± 0.004 | **0.131 ± 0.005** (−9%) | −0.013 [−0.015, −0.011] |
+| **Scaffold split, seeds 1–2** (seed 0 pending) | | | |
+| Absorption (nm) | 33.3 ± 1.5 | **26.1 ± 0.0** (−22%) | −7.3 [−7.8, −6.7] |
+| Emission (nm) | 36.1 ± 1.2 | **29.2 ± 0.4** (−19%) | −7.0 [−7.5, −6.4] |
+| Stokes shift (nm) | 25.8 ± 0.0 | **24.1 ± 0.3** (−6%) | −1.6 [−2.0, −1.3] |
+| Quantum yield | 0.188 ± 0.001 | **0.168 ± 0.002** (−11%) | −0.020 [−0.023, −0.017] |
+
+- Every per-seed CI excludes 0 for absorption, emission and QY on both splits. Scaffold split (frozen
+  ConforFormer for reference): absorption 41.5, emission 41.1, Stokes 30.4, QY 0.214 — still worse than Morgan; split
+  sizes 40,058 / 13,353 / 13,353, leakage 0.
+- The advantage doubles on the scaffold split (new ring systems) — consistent with the similarity analysis.
+- Error breakdown (`errors_*_unimol/`): Uni-Mol beats Morgan in 98 of 145 groups (molecule split) and 115 of 141
+  (scaffold), across nearly every dye class (e.g. molecule-split emission: Naphthalimide −16.6 nm, PAHs −5.7, BODIPY
+  −3.9). Morgan still wins on: (1) near-copies of training dyes (similarity ≥ 0.8; molecule-split absorption
+  12.2 vs 13.5 nm), (2) very large dyes (> 70 heavy atoms: Stokes +4.6 / +5.1 nm, QY +0.025), (3) Stokes shift for
+  some classes (5n6, 6n6, Benz). Similarity curve (molecule split, absorption): Uni-Mol is best from 0.0 to 0.9;
+  Morgan only in 0.9–1.0 (9.8 vs 13.2 nm).
+- Large-dye weakness is not the 256-atom crop: only 110 dyes (0.32% of rows) exceed 256 atoms with H. More likely the
+  pretraining set (drug-sized molecules). Candidate tests: OLED weights (no H, emitter pretraining), more epochs.
+- OLED run submitted 2026-12-02 ~22:30 EST (`FLUORCAST_UNIMOL_DATA_TYPE=oled`, H-free conformers
+  `outputs/unimol/conformers_noh.pkl`; outputs `outputs/unimol/full_20261201T020605Z_<split>_oled/`): conformer job
+  finished within minutes; fine-tune jobs 29353367, 29353371, 29353373, 29353376, 29353377, 29353378 (molecule and
+  scaffold, seeds 0–2) all running at once on g12/g19/g20.
+
+### Final 3-seed results and case-study dyes (2026-12-03)
+- ConforFormer scaffold seed 0 (29274172) COMPLETED in 26 h 17 min (leakage 0, 28/28 files). OLED fine-tunes
+  29353367–378 COMPLETED in ~25 min each. Case-study job 29382448 (`slurm/unimol/predict_unimol_case.sbatch`, PR #12).
+- Summaries (local): `outputs/conforformer/summary_{molecule,scaffold}_3seeds_unimol_{molecule,oled}/`;
+  breakdowns `outputs/conforformer/errors_scaffold_3seeds_unimol/`, `errors_molecule_3seeds_unimol_oled/`.
+
+Test MAE, mean ± SD over seeds 0–2 (Uni-Mol = molecule weights):
+
+| Target | Split | Morgan (RF) | ConforFormer | CF + Morgan | Uni-Mol | Uni-Mol OLED |
+|---|---|---|---|---|---|---|
+| Absorption (nm) | molecule | 21.6 ± 0.3 | 29.7 | 23.9 | **18.0 ± 0.4** (−17%) | 26.3 (+22%) |
+| Emission (nm) | molecule | 25.8 ± 0.3 | 31.6 | 28.2 | **22.2 ± 0.3** (−14%) | 30.5 (+18%) |
+| Stokes (nm) | molecule | 18.0 ± 0.5 | 22.4 | 18.7 | 17.9 ± 0.4 (tie) | 21.9 (+21%) |
+| QY | molecule | 0.144 ± 0.004 | 0.178 | 0.154 | **0.131 ± 0.005** (−9%) | 0.165 (+15%) |
+| Absorption (nm) | scaffold | 33.0 ± 1.2 | 40.4 | 34.8 | **24.8 ± 2.2** (−25%) | 34.5 (+5%) |
+| Emission (nm) | scaffold | 36.5 ± 1.0 | 41.4 | 40.6 | **28.8 ± 0.7** (−21%) | 38.3 (+5%) |
+| Stokes (nm) | scaffold | 25.6 ± 0.4 | 29.9 | 26.5 | **23.7 ± 0.8** (−7%) | 27.1 (+6%) |
+| QY | scaffold | 0.187 ± 0.003 | 0.212 | 0.198 | **0.168 ± 0.001** (−10%) | 0.195 (+4%) |
+
+- Uni-Mol (molecule weights) better than Morgan on every seed for all 4 targets on the scaffold split and for
+  absorption / emission / QY on the molecule split (Stokes molecule: no clear difference on any seed). Pooled CIs
+  e.g. scaffold absorption −8.2 [−8.6, −7.7] nm, emission −7.7 [−8.2, −7.3] nm.
+- OLED weights: worse than Morgan everywhere (every seed). Training was normal (best epoch 40, steady curve) but it
+  plateaus higher (seed 0 validation absorption 25.6 vs 18.2 nm). Likely: no hydrogens + much smaller pretraining
+  set. It does not fix the large-dye weakness either (> 70 heavy atoms: absorption +12.5 nm vs Morgan).
+  Conclusion: general all-H Uni-Mol weights are the right choice.
+- Scaffold error breakdown: Uni-Mol beats Morgan in 126 of 147 groups, worse only for cyanine QY (+0.02); best in
+  every similarity bin, including 0.9–1.0 (emission 26.4 vs 27.0 nm).
+- Comparison with the previous student's paper numbers (own 80/20 splits, 3 seeds, best model; not the same split,
+  indicative only): molecule split absorption RF 20.7, emission RF 24.9, QY ExtraTrees 0.147, Stokes RF 17.9;
+  scaffold absorption RF 32.1, emission RF 37.7 (hybrid 34.4), QY RF 0.196, Stokes RF 23.0. Uni-Mol is lower on
+  every one except Stokes (similar).
+
+Case-study dyes (ensemble of 3 seeds, molecule split, molecule weights; none of the 5 is in the dataset; nearest
+training similarity 0.47–0.86):
+
+| Dye | Emission meas. | RF error | Uni-Mol pred. | Uni-Mol error | QY meas. | RF pred. | Uni-Mol pred. |
+|---|---|---|---|---|---|---|---|
+| Dye_1 | 506 | 11 | 506 | 0.3 | 0.55 | 0.20 | 0.31 |
+| Dye_2 | 451 | 16 | 467 | 16 | 0.82 | 0.20 | 0.38 |
+| Dye_3 | 569 | −39 | 550 | −19 | 0.76 | 0.74 | 0.62 |
+| Dye_4 | 453 | 7 | 487 | 34 | 0.98 | 0.64 | 0.74 |
+| Dye_5 | 786 | 12 | 779 | −7 | 0.10 | 0.11 | 0.20 |
+
+- Emission mean absolute error 15.2 nm (RF 16.9); Dye_3 error halved (39 → 19 nm; Stokes predicted 122 vs 158 nm);
+  Dye_4 worse (7 → 34 nm). QY mean absolute error 0.230 (RF 0.268): bright dyes predicted higher but still too low.
+  OLED weights get Dye_3 emission closest (578 nm, +9.5) but are worse overall. 5 dyes = demonstration only.
+- RF error signs for Dye_1/2/4/5 from the 2026-11-26 table are magnitudes; Dye_3 is an underprediction.
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
@@ -282,5 +513,7 @@ Run root `outputs/conforformer/full_dataset/canary_laptop` (WSL `~/fluorcast`).
 - [x] Predict case-study dyes with baseline models.
 - [ ] Meet Prof. Zhao: show baseline + case-study figure; agree on chemistry priorities.
 - [ ] Phase 2: set up ConforFormer (3D transformer) on Nibi; canary run, then full dataset; compare with RF
-  on the same molecule split and on the case-study dyes.
-- [ ] Phase 3: UniProp fine-tuning (or SMILES transformer), depending on Phase 2 and prof's priorities.
+  on the same molecule split and on the case-study dyes. (Molecule split, 3 seeds, done 2026-12-02: worse than
+  Morgan; scaffold seeds 0 and 2 still running.)
+- [ ] Phase 3: transformer fine-tuning — Uni-Mol (PR #10, merged 2026-12-02) on Nibi; optional 2D transformer
+  comparison later.

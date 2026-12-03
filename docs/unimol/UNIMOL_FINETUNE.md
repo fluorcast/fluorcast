@@ -42,9 +42,10 @@ module purge && module load StdEnv/2023 python/3.11 gcc rdkit
 virtualenv --no-download --system-site-packages ~/scratch/venvs/fluorcast-unimol
 source ~/scratch/venvs/fluorcast-unimol/bin/activate
 python -m pip install --no-index --upgrade pip
-python -m pip install -r requirements.txt
+# Do NOT install requirements.txt here: it pins numpy<2, but unimol_tools needs numpy>=2 (pandas/rdkit come from the modules).
+python -m pip install --no-index scikit-learn pyyaml joblib
 python -m pip install --no-index torch
-python -m pip install unimol_tools huggingface_hub
+python -m pip install "unimol_tools==0.1.6" huggingface_hub   # version tested on the laptop
 python -c "import torch, unimol_tools; print(torch.__version__, 'cuda build', torch.version.cuda)"
 
 # Compute nodes have no internet: download the pretrained weights now.
