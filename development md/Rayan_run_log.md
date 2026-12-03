@@ -458,6 +458,55 @@ Test MAE mean ± SD; paired bootstrap pooled over seeds (Uni-Mol − Morgan, 95%
   finished within minutes; fine-tune jobs 29353367, 29353371, 29353373, 29353376, 29353377, 29353378 (molecule and
   scaffold, seeds 0–2) all running at once on g12/g19/g20.
 
+### Final 3-seed results and case-study dyes (2026-12-03)
+- ConforFormer scaffold seed 0 (29274172) COMPLETED in 26 h 17 min (leakage 0, 28/28 files). OLED fine-tunes
+  29353367–378 COMPLETED in ~25 min each. Case-study job 29382448 (`slurm/unimol/predict_unimol_case.sbatch`, PR #12).
+- Summaries (local): `outputs/conforformer/summary_{molecule,scaffold}_3seeds_unimol_{molecule,oled}/`;
+  breakdowns `outputs/conforformer/errors_scaffold_3seeds_unimol/`, `errors_molecule_3seeds_unimol_oled/`.
+
+Test MAE, mean ± SD over seeds 0–2 (Uni-Mol = molecule weights):
+
+| Target | Split | Morgan (RF) | ConforFormer | CF + Morgan | Uni-Mol | Uni-Mol OLED |
+|---|---|---|---|---|---|---|
+| Absorption (nm) | molecule | 21.6 ± 0.3 | 29.7 | 23.9 | **18.0 ± 0.4** (−17%) | 26.3 (+22%) |
+| Emission (nm) | molecule | 25.8 ± 0.3 | 31.6 | 28.2 | **22.2 ± 0.3** (−14%) | 30.5 (+18%) |
+| Stokes (nm) | molecule | 18.0 ± 0.5 | 22.4 | 18.7 | 17.9 ± 0.4 (tie) | 21.9 (+21%) |
+| QY | molecule | 0.144 ± 0.004 | 0.178 | 0.154 | **0.131 ± 0.005** (−9%) | 0.165 (+15%) |
+| Absorption (nm) | scaffold | 33.0 ± 1.2 | 40.4 | 34.8 | **24.8 ± 2.2** (−25%) | 34.5 (+5%) |
+| Emission (nm) | scaffold | 36.5 ± 1.0 | 41.4 | 40.6 | **28.8 ± 0.7** (−21%) | 38.3 (+5%) |
+| Stokes (nm) | scaffold | 25.6 ± 0.4 | 29.9 | 26.5 | **23.7 ± 0.8** (−7%) | 27.1 (+6%) |
+| QY | scaffold | 0.187 ± 0.003 | 0.212 | 0.198 | **0.168 ± 0.001** (−10%) | 0.195 (+4%) |
+
+- Uni-Mol (molecule weights) better than Morgan on every seed for all 4 targets on the scaffold split and for
+  absorption / emission / QY on the molecule split (Stokes molecule: no clear difference on any seed). Pooled CIs
+  e.g. scaffold absorption −8.2 [−8.6, −7.7] nm, emission −7.7 [−8.2, −7.3] nm.
+- OLED weights: worse than Morgan everywhere (every seed). Training was normal (best epoch 40, steady curve) but it
+  plateaus higher (seed 0 validation absorption 25.6 vs 18.2 nm). Likely: no hydrogens + much smaller pretraining
+  set. It does not fix the large-dye weakness either (> 70 heavy atoms: absorption +12.5 nm vs Morgan).
+  Conclusion: general all-H Uni-Mol weights are the right choice.
+- Scaffold error breakdown: Uni-Mol beats Morgan in 126 of 147 groups, worse only for cyanine QY (+0.02); best in
+  every similarity bin, including 0.9–1.0 (emission 26.4 vs 27.0 nm).
+- Comparison with the previous student's paper numbers (own 80/20 splits, 3 seeds, best model; not the same split,
+  indicative only): molecule split absorption RF 20.7, emission RF 24.9, QY ExtraTrees 0.147, Stokes RF 17.9;
+  scaffold absorption RF 32.1, emission RF 37.7 (hybrid 34.4), QY RF 0.196, Stokes RF 23.0. Uni-Mol is lower on
+  every one except Stokes (similar).
+
+Case-study dyes (ensemble of 3 seeds, molecule split, molecule weights; none of the 5 is in the dataset; nearest
+training similarity 0.47–0.86):
+
+| Dye | Emission meas. | RF error | Uni-Mol pred. | Uni-Mol error | QY meas. | RF pred. | Uni-Mol pred. |
+|---|---|---|---|---|---|---|---|
+| Dye_1 | 506 | 11 | 506 | 0.3 | 0.55 | 0.20 | 0.31 |
+| Dye_2 | 451 | 16 | 467 | 16 | 0.82 | 0.20 | 0.38 |
+| Dye_3 | 569 | −39 | 550 | −19 | 0.76 | 0.74 | 0.62 |
+| Dye_4 | 453 | 7 | 487 | 34 | 0.98 | 0.64 | 0.74 |
+| Dye_5 | 786 | 12 | 779 | −7 | 0.10 | 0.11 | 0.20 |
+
+- Emission mean absolute error 15.2 nm (RF 16.9); Dye_3 error halved (39 → 19 nm; Stokes predicted 122 vs 158 nm);
+  Dye_4 worse (7 → 34 nm). QY mean absolute error 0.230 (RF 0.268): bright dyes predicted higher but still too low.
+  OLED weights get Dye_3 emission closest (578 nm, +9.5) but are worse overall. 5 dyes = demonstration only.
+- RF error signs for Dye_1/2/4/5 from the 2026-11-26 table are magnitudes; Dye_3 is an underprediction.
+
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
 - [x] Commit this log to the org repo. (PR #4)
