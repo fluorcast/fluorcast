@@ -421,6 +421,38 @@ Same paired bootstrap vs Morgan, inside groups of test dyes.
 | 29319593 | fine-tune, scaffold seed 2 |
 
   Fine-tuning jobs depend on 29319587 (`afterok`). Outputs: `outputs/unimol/full_20261201T020605Z_<split>_molecule/`.
+- All 7 COMPLETED: conformers 7 min 18 s (33,965 dyes, 0 failed); each fine-tune ~1 h 21 min on H100 (~2 min/epoch,
+  40 epochs; best epochs 34–40 — validation flat at the end as the learning rate decays to 0).
+- ConforFormer scaffold seed 2 (29274174) COMPLETED in 13 h 55 min; scaffold seed 0 (29274172) still running.
+
+### Uni-Mol fine-tuned vs Morgan (2026-12-02) — first transformer that beats fingerprints
+Test MAE mean ± SD; paired bootstrap pooled over seeds (Uni-Mol − Morgan, 95% CI).
+
+| Target | Morgan (RF) | Uni-Mol fine-tuned | Δ vs Morgan [95% CI] |
+|---|---|---|---|
+| **Molecule split, 3 seeds** | | | |
+| Absorption (nm) | 21.6 ± 0.3 | **18.0 ± 0.4** (−17%) | −3.7 [−4.0, −3.3] |
+| Emission (nm) | 25.8 ± 0.3 | **22.2 ± 0.3** (−14%) | −3.6 [−4.0, −3.3] |
+| Stokes shift (nm) | 18.0 ± 0.5 | 17.9 ± 0.4 (−1%) | −0.2 [−0.4, 0.04] (no clear difference) |
+| Quantum yield | 0.144 ± 0.004 | **0.131 ± 0.005** (−9%) | −0.013 [−0.015, −0.011] |
+| **Scaffold split, seeds 1–2** (seed 0 pending) | | | |
+| Absorption (nm) | 33.3 ± 1.5 | **26.1 ± 0.0** (−22%) | −7.3 [−7.8, −6.7] |
+| Emission (nm) | 36.1 ± 1.2 | **29.2 ± 0.4** (−19%) | −7.0 [−7.5, −6.4] |
+| Stokes shift (nm) | 25.8 ± 0.0 | **24.1 ± 0.3** (−6%) | −1.6 [−2.0, −1.3] |
+| Quantum yield | 0.188 ± 0.001 | **0.168 ± 0.002** (−11%) | −0.020 [−0.023, −0.017] |
+
+- Every per-seed CI excludes 0 for absorption, emission and QY on both splits. Scaffold split (frozen
+  ConforFormer for reference): absorption 41.5, emission 41.1, Stokes 30.4, QY 0.214 — still worse than Morgan; split
+  sizes 40,058 / 13,353 / 13,353, leakage 0.
+- The advantage doubles on the scaffold split (new ring systems) — consistent with the similarity analysis.
+- Error breakdown (`errors_*_unimol/`): Uni-Mol beats Morgan in 98 of 145 groups (molecule split) and 115 of 141
+  (scaffold), across nearly every dye class (e.g. molecule-split emission: Naphthalimide −16.6 nm, PAHs −5.7, BODIPY
+  −3.9). Morgan still wins on: (1) near-copies of training dyes (similarity ≥ 0.8; molecule-split absorption
+  12.2 vs 13.5 nm), (2) very large dyes (> 70 heavy atoms: Stokes +4.6 / +5.1 nm, QY +0.025), (3) Stokes shift for
+  some classes (5n6, 6n6, Benz). Similarity curve (molecule split, absorption): Uni-Mol is best from 0.0 to 0.9;
+  Morgan only in 0.9–1.0 (9.8 vs 13.2 nm).
+- Large-dye weakness is not the 256-atom crop: only 110 dyes (0.32% of rows) exceed 256 atoms with H. More likely the
+  pretraining set (drug-sized molecules). Candidate tests: OLED weights (no H, emitter pretraining), more epochs.
 
 ## Next steps
 - [x] Record job ID and results above; compare with README. (Reproduced exactly.)
